@@ -152,7 +152,19 @@ def cmd_unlock_tests(args: list[str]) -> int:
     return rc
 
 
+def cmd_worker_settings(args: list[str]) -> int:
+    """Internal: (re)write .pipeline/worker-settings.json, print its path."""
+    from . import worker
+
+    if args:
+        _err("usage: worker_settings")
+        return 2
+    print(worker.write_worker_settings(config_mod.repo_root()))
+    return 0
+
+
 COMMANDS = {
+    "worker_settings": cmd_worker_settings,
     "plan_check": cmd_plan_check,
     "pipeline_init": cmd_pipeline_init,
     "verify_red": cmd_verify_red,

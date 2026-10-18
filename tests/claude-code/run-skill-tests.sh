@@ -83,6 +83,7 @@ tests=(
 # Integration tests (slow, full execution)
 integration_tests=(
     "test-subagent-driven-development-integration.sh"
+    "test-tdd-guard-live.sh"
 )
 
 # Add integration tests if requested
