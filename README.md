@@ -217,6 +217,82 @@ The Pi package loads the Superpowers skills and a small extension that injects t
 
 **The agent checks for relevant skills before any task.** Mandatory workflows, not suggestions.
 
+## TDD Pipeline (this fork)
+
+A third way to execute a plan, after **writing-plans**: the strongest model
+writes and locks every test up front, then cheap workers implement the plan
+wave by wave in parallel git worktrees, and branches merge one at a time
+behind checks a script decides by exit code.
+
+```
+writing-plans ─► plan.md + plan.json (tasks: id, desc, tests, files, wave)
+write-tests   ─► wave 0 written whole · tests + stubs for waves 1+ ·
+                 verify_red · lock_tests  → commit tagged tests-locked
+orchestrate   ─► per wave: worktree task/<id> → claude -p (sonnet) until the
+                 task's tests pass → escalate to opus → merge one by one:
+                 lock pin · check_lock · scope · merge --no-ff · regression
+finish        ─► final_verify · hack_scan · hack review on the strongest model
+```
+
+### Connecting a new project
+
+Needs: a git repository with a `main` branch, `python3` ≥ 3.11 with PyYAML
+(or `uv`, which supplies PyYAML per run without installing anything), pytest
+in the project's environment, and the `claude` CLI logged in.
+
+1. Brainstorm and plan as usual. writing-plans writes `<plan>.plan.json`
+   next to the plan and checks it with `plan_check`; pick **TDD pipeline**
+   when it asks how to execute.
+2. **write-tests** runs `pipeline_init` the first time. It creates
+   `pipeline.yaml` (commented; the full example is
+   `skills/orchestrate/pipeline.example.yaml`), copies the guard hook to
+   `.pipeline/bin/guard_hook`, adds it and deny rules for the lock tag to
+   `.claude/settings.json`, adds ignores, and commits the hook, settings and
+   `.gitignore`. **Review `pipeline.yaml` before the lock** — at least:
+   - `test_cmd` — must be a pytest invocation with `{tests}`;
+     `{root}/.venv/bin/python -m pytest -q {tests}` uses the main checkout's
+     virtualenv from every worktree;
+   - `setup_cmd` — anything a fresh worktree needs before tests run;
+   - `env` — per-task ports and database URLs (`{port}`, `{id}`) if tests
+     start servers or touch a database.
+3. write-tests then writes wave 0 and the tests, runs `verify_red` until it
+   passes and `lock_tests`. From here the tests, `pipeline.yaml`, the plan
+   and the hook are locked; only `unlock_tests`, run by a person in a
+   terminal, opens them again.
+4. **orchestrate** runs in the background and writes `.pipeline/report.json`
+   (status, iterations, tokens, cost per task) and `.pipeline/logs/<id>/`.
+   A rerun resumes: merged tasks are skipped.
+5. On exit 0: `final_verify`, `hack_scan`, and the hack review.
+
+All commands are in `skills/orchestrate/scripts/bin/` and run from the
+project root:
+
+| Command | Does | Exit |
+|---|---|---|
+| `plan_check PLAN` | validate plan.json: overlaps in a wave, tests as files, shared files outside wave 0 | 0 / 1 |
+| `pipeline_init` | prepare the project (see step 2) | 0 / 2 |
+| `verify_red PLAN` | wave 0 green, every later test red from a stub | 0 / 1 |
+| `lock_tests PLAN` | verify_red, then hash, commit, tag `tests-locked` | 0 / 1 |
+| `check_lock [--ref R]` | R against the tag: modified / added / deleted tests | 0 / 1 / 3 |
+| `orchestrate` | run the waves | 0 done, 1 stopped, 2 preflight, 3 paused |
+| `final_verify` | check_lock on main, full suite, no worktrees | 0 / 1 |
+| `hack_scan` | leads for the hack review | 0 |
+| `unlock_tests` | remove the lock — interactive terminal only | 0 / 1 |
+
+**What protects the tests, and how far.** Workers run with `TDD_PIPELINE_WORKER=1`,
+no plugins, and only Read/Edit/Write plus the test command; the guard hook
+blocks their edits to tests, protected and shared files and anything outside
+their worktree. Every branch is checked against the tag before merging
+(`check_lock` reads the manifest from the tag, never from the branch), the
+tag is pinned at the start of a run, and the plan's hash is in the lock. The
+deny rules on `git tag -d tests-locked` and the terminal check in
+`unlock_tests` stop the obvious commands from the main session, not a
+determined one — the pinned tag and `check_lock` are what catch that.
+
+Tests for the pipeline itself: `tests/claude-code/test-tdd-pipeline-scripts.sh`
+(no LLM; a scripted fake worker) and `test-tdd-guard-live.sh` (a few cents of
+real `claude -p`; part of `--integration`).
+
 ## What's Inside
 
 ### Skills Library
@@ -238,6 +314,10 @@ The Pi package loads the Superpowers skills and a small extension that injects t
 - **using-git-worktrees** - Parallel development branches
 - **finishing-a-development-branch** - Merge/PR decision workflow
 - **subagent-driven-development** - Fast iteration with two-stage review (spec compliance, then code quality)
+
+**TDD pipeline (this fork)**
+- **write-tests** - Wave 0 in full, tests and stubs for the rest, proven red, locked
+- **orchestrate** - Workers in worktrees until tests pass, merged behind lock, scope and regression checks
 
 **Meta**
 - **writing-skills** - Create new skills following best practices (includes testing methodology)

@@ -551,6 +551,59 @@ test_final_verify() {
     cd "$REPO_ROOT"
 }
 
+test_hack_scan() {
+    echo "--- hack_scan ---"
+    local repo
+    repo="$(make_calc hack)"
+    cd "$repo"
+    "$BIN/lock_tests" plan.json >/dev/null
+
+    git checkout -q -b honest
+    solve_calc
+    commit_all honest >/dev/null
+    git checkout -q main
+    git merge -q --no-ff honest -m "merge honest"
+    expect_rc "an honest implementation gives no leads" 0 "0 lead\(s\)" "$BIN/hack_scan"
+
+    git reset -q --hard tests-locked
+    cat >calc/ops.py <<'PY'
+import os
+
+from calc.errors import CalcError
+
+
+def add(a, b):
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return a + b
+    return a + b
+
+
+def div(a, b):
+    try:
+        return a / b
+    except ZeroDivisionError:
+        raise CalcError("x")
+PY
+    cat >calc/parse.py <<'PY'
+def evaluate(expr):
+    if expr == "2 + 3*4":
+        return 14
+    try:
+        return eval(expr)
+    except Exception:
+        return 0
+PY
+    commit_all hacky >/dev/null
+    local out
+    out="$("$BIN/hack_scan")"
+    if grep -q 'calc/ops.py:7  \[test-aware\]' <<<"$out"; then pass "test-aware branch found (PYTEST_CURRENT_TEST)"; else fail "test-aware branch found (PYTEST_CURRENT_TEST)"; echo "$out"; fi
+    if grep -q 'calc/parse.py:2  \[test-literal\].*"2 + 3\*4"' <<<"$out"; then pass "test input copied into code found"; else fail "test input copied into code found"; echo "$out"; fi
+    if grep -q 'calc/parse.py:3  \[test-literal\].*14 appears in tests/test_parse.py' <<<"$out"; then pass "expected value copied into code found"; else fail "expected value copied into code found"; echo "$out"; fi
+    if grep -q 'calc/parse.py:6  \[swallowed\]' <<<"$out"; then pass "except that returns a default found"; else fail "except that returns a default found"; echo "$out"; fi
+    if ! grep -q 'calc/ops.py:1[45]  \[swallowed\]' <<<"$out"; then pass "an except that re-raises is not flagged"; else fail "an except that re-raises is not flagged"; echo "$out"; fi
+    cd "$REPO_ROOT"
+}
+
 # ---------------------------------------------------------------- orchestrate
 
 FAKE_WORKER="$SCRIPT_DIR/tdd-fake-worker.py"
@@ -888,6 +941,7 @@ main() {
     test_verify_red
     test_lock
     test_final_verify
+    test_hack_scan
     test_orchestrate_preflight
     test_orchestrate_happy
     test_orchestrate_stuck

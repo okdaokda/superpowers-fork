@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# List lines added to production code since tests-locked that look like
+# hacks for the tests: test literals copied into code, test-aware branches,
+# swallowed exceptions, mocks. Leads for the hack review, not verdicts;
+# exits 0 whatever it finds.
+#
+# Usage: hack_scan
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" hack_scan "$@"

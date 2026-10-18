@@ -184,7 +184,26 @@ def cmd_orchestrate(args: list[str]) -> int:
     return Orchestrator(root, cfg, plan, rel, out=lambda m: print(m, flush=True)).run()
 
 
+def cmd_hack_scan(args: list[str]) -> int:
+    from . import hackscan
+
+    if args:
+        _err("usage: hack_scan")
+        return 2
+    root = config_mod.repo_root()
+    try:
+        findings = hackscan.scan(root, config_mod.load(root))
+    except RuntimeError as e:
+        _err(f"hack_scan: {e}")
+        return 3
+    print(f"hack_scan: {len(findings)} lead(s) in tests-locked..main (production files only) — leads, not verdicts")
+    for f in findings:
+        print("  " + f.render())
+    return 0
+
+
 COMMANDS = {
+    "hack_scan": cmd_hack_scan,
     "orchestrate": cmd_orchestrate,
     "worker_settings": cmd_worker_settings,
     "plan_check": cmd_plan_check,

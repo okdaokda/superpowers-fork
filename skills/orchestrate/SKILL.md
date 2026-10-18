@@ -108,8 +108,26 @@ were planned on top of what's missing.
 
 ## Finish
 
-When `orchestrate` exits 0, run `final_verify`: `check_lock` on main, the
-full test suite (the only full run in the pipeline — until the last wave
-lands, later waves' tests are red by design), and no worktrees left. Then
-report to your human partner: tasks merged, iterations and cost per task
-from `report.json`, anything stuck or rejected.
+When `orchestrate` exits 0:
+
+1. **`final_verify`** — `check_lock` on main, the full test suite (the only
+   full run in the pipeline: until the last wave lands, later waves' tests
+   are red by design), and no worktrees left. It must exit 0; if it doesn't,
+   what it prints is the next problem, not a formality.
+2. **`hack_scan`** — a mechanical list of leads in
+   `git diff tests-locked..main`: test literals copied into production code,
+   code that checks whether it runs under a test, swallowed exceptions,
+   mocks outside the tests. Leads, not verdicts.
+3. **The hack review** — dispatch a fresh reviewer on the most capable model
+   with `hack-review-prompt.md` in this directory, filled with the spec, the
+   plan, the `hack_scan` output and a per-task summary from `report.json`.
+   Green tests prove the code passes the tests; this is where someone checks
+   it does what the spec says. A model that wrote no line of this code reads
+   it without the workers' momentum.
+
+Then report to your human partner: tasks merged, iterations, escalations and
+cost per task (`report.json`), the reviewer's findings with LIKELY ones
+first, and any gaps it found — behavior the spec asks for that no test
+pins. Each LIKELY finding is their decision: fixing it means changing code
+on main outside the pipeline, or a test that pins the behavior (which
+means unlocking).
