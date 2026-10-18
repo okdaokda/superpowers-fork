@@ -152,6 +152,9 @@ human partner which test and why; only they can run `unlock_tests` (it
 insists on a person at a terminal), and after the fix the tests are locked
 again. Keeping that decision with a human is what makes the lock worth
 anything: a model that can unlock its own tests can always make them pass.
+Mid-plan, after some tasks merged, `verify_red` expects those tasks' tests
+to pass and the rest to stay red, so the relock works on a half-built plan;
+superpowers:orchestrate describes how the run then continues.
 
 ## Hand Off
 

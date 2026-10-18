@@ -2,6 +2,12 @@
 
 Rules, per test:
   wave 0 task         must pass — wave 0 is written in full;
+  already merged      must pass too: a task merged in an earlier run (per
+                      .pipeline/report.json for this plan) is implemented. This
+                      is what lets the tests be fixed and relocked mid-plan.
+                      It can't be gamed: marking an unimplemented task merged
+                      makes its tests fail against the stub, and unmarking an
+                      implemented one makes them pass where red is required;
   wave 1+ task        must fail with one of red_exceptions (from a stub), in
                       the test body or its setup. Passing, skipped, xfail, or
                       failing with anything else is a violation: a test that
@@ -55,8 +61,22 @@ def _is_red(case, red_exceptions: list[str]) -> bool:
     return case.exc_type in wanted
 
 
-def verify_red(root: Path, cfg: Config, plan: Plan) -> VerifyResult:
+def merged_tasks(root: Path, plan_path: str) -> set[str]:
+    """Tasks that an earlier orchestrate run merged for this plan."""
+    import json
+
+    try:
+        data = json.loads((root / ".pipeline" / "report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if data.get("plan") != plan_path:
+        return set()
+    return {tid for tid, t in (data.get("tasks") or {}).items() if t.get("status") == "merged"}
+
+
+def verify_red(root: Path, cfg: Config, plan: Plan, implemented: set[str] | None = None) -> VerifyResult:
     res = VerifyResult(ok=False)
+    implemented = implemented or set()
     outside = outside_plan_tests(root, cfg, plan)
     all_tests = plan.all_tests() + outside
     adapter = adapters.get(cfg["runner"])
@@ -79,9 +99,10 @@ def verify_red(root: Path, cfg: Config, plan: Plan) -> VerifyResult:
             for c in cases:
                 count += 1
                 where = f"task {task.id} (wave {task.wave}): {c.file}::{c.name}"
-                if task.wave == 0:
+                if task.wave == 0 or task.id in implemented:
                     if c.outcome != PASSED:
-                        res.violations.append(f"{where} — wave 0 is written in full, its tests must pass; got {c.outcome}: {c.message}")
+                        why = "wave 0 is written in full" if task.wave == 0 else "this task was already merged"
+                        res.violations.append(f"{where} — {why}, its tests must pass; got {c.outcome}: {c.message}")
                 elif c.outcome == PASSED:
                     res.violations.append(f"{where} — passes against the stub, so it does not constrain the behavior; tighten the test")
                 elif c.outcome == SKIPPED:
@@ -93,7 +114,8 @@ def verify_red(root: Path, cfg: Config, plan: Plan) -> VerifyResult:
                         f"{where} — fails with {kind}{phase}, not {'/'.join(red_ex)}; it would stay red however good the code is: {c.message}"
                     )
         res.tests_per_task[task.id] = count
-        res.lines.append(f"task {task.id} (wave {task.wave}): {count} test(s)")
+        note = " — already merged, expected green" if task.id in implemented and task.wave else ""
+        res.lines.append(f"task {task.id} (wave {task.wave}): {count} test(s){note}")
 
     for f in outside:
         for c in by_file.get(f, []):

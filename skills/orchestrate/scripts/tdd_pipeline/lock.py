@@ -33,7 +33,7 @@ from . import gitutil, paths
 from .config import Config
 from .gitutil import LOCK_FILE, LOCK_TAG
 from .plan import Plan
-from .verify import verify_red
+from .verify import merged_tasks, verify_red
 
 UNLOCK_WORDS = ["otter", "maple", "harbor", "copper", "lantern", "meadow", "falcon", "cinder", "willow", "quartz"]
 
@@ -79,7 +79,7 @@ def lock_tests(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple[int
             f"  {p}" for p in unrelated
         ]
 
-    vr = verify_red(root, cfg, plan)
+    vr = verify_red(root, cfg, plan, merged_tasks(root, plan_path))
     if not vr.ok:
         return 1, ["lock_tests: refused — verify_red fails:"] + [f"  - {v}" for v in vr.violations]
 

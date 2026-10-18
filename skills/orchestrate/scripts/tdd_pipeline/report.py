@@ -34,9 +34,12 @@ class Report:
         self._lock = threading.RLock()
 
     @classmethod
-    def load_or_new(cls, root: Path, lock_commit: str, plan_path: str, plan) -> tuple["Report", str]:
+    def load_or_new(cls, root: Path, lock_commit: str, plan_path: str, plan, carry_over=None) -> tuple["Report", str]:
         """Resume the existing report if it belongs to the same lock, else start fresh.
 
+        A fresh report after a relock (same plan, new lock) keeps the tasks that
+        `carry_over(old_report)` returns — the orchestrator passes the merged
+        tasks whose tests the relock didn't change — so they aren't redone.
         Returns (report, note) where note says which happened.
         """
         path = root / REPORT_REL
@@ -54,9 +57,12 @@ class Report:
             note = "resuming the previous run (same lock): merged tasks are skipped"
         else:
             if old:
-                archived = path.with_name(f"report-{old.get('started', 'old').replace(':', '')}.json")
+                # Into logs/, which every pipeline_init'ed project ignores — a
+                # stray file at .pipeline/ would make main look dirty.
+                archived = root / ".pipeline" / "logs" / f"report-{old.get('started', 'old').replace(':', '')}.json"
+                archived.parent.mkdir(parents=True, exist_ok=True)
                 path.replace(archived)
-                note = f"previous report was for another lock; archived to {archived.name}"
+                note = f"previous report was for another lock; archived to {archived.relative_to(root)}"
             else:
                 note = "new run"
             rep = cls(
@@ -71,6 +77,13 @@ class Report:
                     "totals": empty_tokens(),
                 },
             )
+            kept = sorted(carry_over(old)) if (old and carry_over and old.get("plan") == plan_path) else []
+            for tid in kept:
+                prev = dict(old["tasks"][tid])
+                prev["carried_from_lock"] = old.get("lock_commit", "")
+                rep.data["tasks"][tid] = prev
+            if kept:
+                note += f"; kept as merged (tests unchanged by the relock): {', '.join(kept)}"
         rep.data["status"] = "running"
         rep.data["stop_reason"] = ""
         rep.save()

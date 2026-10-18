@@ -25,6 +25,7 @@ elsewhere, the run stops — moving it is how a lock would be quietly undone.
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -97,6 +98,26 @@ class Orchestrator:
         if problems:
             raise Abort("preflight failed:\n  " + "\n  ".join(problems))
 
+    def _merged_with_same_tests(self, old: dict) -> set[str]:
+        """Tasks merged under the previous lock whose test files hash the same now.
+
+        After unlock_tests → fix → lock_tests, only the tasks whose tests
+        actually changed need running again; the rest stay merged.
+        """
+        prev = gitutil.show(self.root, f"{old.get('lock_commit', '')}:{gitutil.LOCK_FILE}") if old.get("lock_commit") else None
+        cur = lock.locked_manifest(self.root)
+        if prev is None or cur is None:
+            return set()
+        prev_files = json.loads(prev).get("files", {})
+        keep = set()
+        for t in self.plan.tasks:
+            o = (old.get("tasks") or {}).get(t.id) or {}
+            if t.wave >= 1 and o.get("status") == "merged" and all(
+                prev_files.get(p) is not None and prev_files.get(p) == cur["files"].get(p) for p in t.tests
+            ):
+                keep.add(t.id)
+        return keep
+
     def check_pin(self, when: str) -> None:
         cur = gitutil.git(self.root, "rev-parse", "--verify", "--quiet", f"refs/tags/{LOCK_TAG}^{{commit}}", check=False)
         now = cur.stdout.decode().strip()
@@ -115,7 +136,9 @@ class Orchestrator:
         except Abort as e:
             self._say(str(e))
             return EXIT_USAGE
-        self.report, note = Report.load_or_new(self.root, self.lock_commit, self.plan_path, self.plan)
+        self.report, note = Report.load_or_new(
+            self.root, self.lock_commit, self.plan_path, self.plan, carry_over=self._merged_with_same_tests
+        )
         self.report.set(lock_commit=self.lock_commit)
         worker.write_worker_settings(self.root)
         self._say(f"{note}; lock {LOCK_TAG} pinned at {self.lock_commit[:10]}")
@@ -204,6 +227,30 @@ class Orchestrator:
         """The task's test command — what decides green, and the only one its worker may run."""
         return runner.expand(self.cfg["test_cmd"], tests=task.tests, root=self.root, worktree=wt, task_id=task.id)
 
+    def _sync_with_main(self, task: Task, wt: Path) -> bool:
+        """Bring main into a task branch that predates it (a resumed or relocked run).
+
+        A branch made before a relock carries the old tests and would read as
+        tampered; one made before a sibling merged lacks that code. Merging main
+        in keeps the worker's code and brings the current tests. Returns False
+        (status conflict) if they collide.
+        """
+        main = self.cfg["main_branch"]
+        if gitutil.ok(wt, "merge-base", "--is-ancestor", main, "HEAD"):
+            return True
+        self._commit_turn(wt, f"Task {task.id}: changes left from an interrupted turn")
+        with self.git_lock:
+            m = gitutil.git(wt, "merge", "--no-edit", "-m", f"Task {task.id}: bring in {main}", main, check=False)
+            if m.returncode != 0:
+                gitutil.git(wt, "merge", "--abort", check=False)
+                self.report.update_task(
+                    task.id, status="conflict",
+                    detail=f"bringing {main} into task/{task.id} conflicted: " + (m.stdout + m.stderr).decode(errors="replace").strip()[-300:],
+                )
+                return False
+        self._say(f"task {task.id}: brought {main} into its branch (it predated the current {main})")
+        return True
+
     def _run_tests(self, task: Task, wt: Path, env: dict) -> runner.CmdResult:
         return runner.run_shell(self._test_command(task, wt), cwd=wt, timeout=self.cfg["test_timeout"], env=env)
 
@@ -225,6 +272,8 @@ class Orchestrator:
         rep.update_task(tid, status="running", detail="", hypothesis="")
         wt = self._worktree(task)
         env = self._env(task, wt)
+        if not self._sync_with_main(task, wt):
+            return
 
         if self.cfg["setup_cmd"] and not (log_dir / "setup.done").exists():
             cmd = runner.expand(self.cfg["setup_cmd"], root=self.root, worktree=wt, task_id=tid)

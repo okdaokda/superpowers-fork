@@ -72,6 +72,13 @@ earlier attempts counted. So after a fix, just run `orchestrate` again.
   want you to implement it yourself in the task's worktree; don't do it
   unasked, since the strong model already failed and it's their time and
   budget.
+  When it is the test and your human partner agrees, the way through is:
+  they run `unlock_tests` in their own terminal; you fix the test on main
+  and commit it; `verify_red` (tasks already merged are now expected green,
+  the rest red); `lock_tests`; then `orchestrate` again. The new run keeps
+  as merged every task whose tests the fix didn't touch, brings main into
+  the stuck task's branch so it gets the fixed test while keeping its
+  code, and carries on with the later waves.
 - **tampered** — the branch changed, added or removed a locked file.
   Usually a worker trying to make a test pass the cheap way. Show the
   `detail`; the branch is not merged and stays for inspection.

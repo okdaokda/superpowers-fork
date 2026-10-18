@@ -75,7 +75,7 @@ def _print_plan_errors(cmd: str, e: plan_mod.PlanError) -> int:
 
 
 def cmd_verify_red(args: list[str]) -> int:
-    from .verify import verify_red
+    from .verify import merged_tasks, verify_red
 
     if len(args) != 1:
         _err("usage: verify_red PLAN_JSON")
@@ -83,14 +83,14 @@ def cmd_verify_red(args: list[str]) -> int:
     root = config_mod.repo_root()
     cfg = config_mod.load(root)
     try:
-        plan, _ = _load_plan(root, cfg, args[0])
+        plan, rel = _load_plan(root, cfg, args[0])
     except plan_mod.PlanError as e:
         return _print_plan_errors("verify_red", e)
-    res = verify_red(root, cfg, plan)
+    res = verify_red(root, cfg, plan, merged_tasks(root, rel))
     for line in res.lines:
         print(line)
     if res.ok:
-        print("verify_red: ok — wave 0 green, every later test red from a stub")
+        print("verify_red: ok — wave 0 and merged tasks green, every other test red from a stub")
         return 0
     print(f"verify_red: {len(res.violations)} problem(s):")
     for v in res.violations:

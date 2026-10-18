@@ -893,6 +893,51 @@ test_orchestrate_resume_after_kill() {
     cd "$REPO_ROOT"
 }
 
+test_orchestrate_relock() {
+    echo "--- orchestrate: stuck on a wrong test → unlock, fix, relock, continue ---"
+    local repo scn="$TEST_ROOT/orch-relock.scn"
+    # The planted contradiction: task 3 (wave 1, sibling of task 2, wave 2 after it)
+    # expects 2 + 3*4 == 15.
+    repo="$(PIPELINE_REPO_SETUP="sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak" pipeline_repo orch-relock)"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — test_precedence expects 15, the spec gives 14"},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    expect_rc "first run: the task with the wrong test is stuck" 1 "3 \(stuck\)" "$BIN/orchestrate"
+    rcheck "sibling merged, wave 2 not started, hypothesis points at the test" "$repo" \
+        'st("2") == "merged" and st("3") == "stuck" and st("4") == "not_started" and r["tasks"]["3"]["hypothesis"].startswith("test")'
+
+    python3 -c 'import json; r=json.load(open(".pipeline/report.json")); r["tasks"]["3"]["status"]="merged"; json.dump(r, open(".pipeline/report.json","w"))'
+    expect_rc "verify_red: a task falsely marked merged must still pass, and doesn't" 1 "task 3 .* this task was already merged, its tests must pass" "$BIN/verify_red" plan.json
+    python3 -c 'import json; r=json.load(open(".pipeline/report.json")); r["tasks"]["3"]["status"]="stuck"; json.dump(r, open(".pipeline/report.json","w"))'
+
+    expect_rc "human unlocks at a terminal" 0 "unlocked" python3 "$SCRIPT_DIR/tdd-pty-unlock.py" "$BIN/unlock_tests" right
+    sed -i.bak 's/== 15/== 14/' tests/test_parse.py && rm tests/test_parse.py.bak
+    git commit -q -am "Fix the precedence test"
+    expect_rc "verify_red after the fix: merged task 2 is expected green, the rest red" 0 "task 2 \(wave 1\): 4 test\(s\) — already merged, expected green" "$BIN/verify_red" plan.json
+    expect_rc "the tests relock with task 2 already implemented" 0 "locked" "$BIN/lock_tests" plan.json
+
+    local n2
+    n2="$(grep -c '"task": "2"' "$scn/calls.log")"
+    local out rc=0
+    out="$("$BIN/orchestrate" 2>&1)" || rc=$?
+    if [[ "$rc" -eq 0 ]] && grep -q "kept as merged (tests unchanged by the relock): 2" <<<"$out" \
+        && grep -q "task 3: brought main into its branch" <<<"$out"; then
+        pass "second run keeps task 2 merged and brings the fixed test into task 3's branch"
+    else
+        fail "second run keeps task 2 merged and brings the fixed test into task 3's branch (exit $rc)"
+        echo "$out" | sed 's/^/      /'
+    fi
+    if [[ "$(grep -c '"task": "2"' "$scn/calls.log")" == "$n2" ]]; then pass "task 2 was not run again"; else fail "task 2 was not run again"; fi
+    rcheck "task 3 merged without a tampered verdict, then wave 2 ran" "$repo" \
+        'st("3") == "merged" and st("4") == "merged" and r["tasks"]["2"].get("carried_from_lock")'
+    rcheck "task 3 kept the earlier attempts' worktree (same cwd across both runs)" "$repo" 'len(set(c["cwd"] for c in mine("3"))) == 1'
+    expect_rc "final_verify passes" 0 "final_verify: ok" "$BIN/final_verify"
+    cd "$REPO_ROOT"
+}
+
 test_orchestrate_lock_moved() {
     echo "--- orchestrate: lock tag moved mid-run ---"
     local repo
@@ -969,6 +1014,7 @@ main() {
     test_orchestrate_rate_limit
     test_rate_limit_detection
     test_orchestrate_resume_after_kill
+    test_orchestrate_relock
     test_orchestrate_lock_moved
     test_orchestrate_sessions
 
