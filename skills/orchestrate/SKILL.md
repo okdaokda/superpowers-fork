@@ -77,7 +77,8 @@ earlier attempts counted. So after a fix, just run `orchestrate` again.
   failed and it's their time and budget.
   The manual way through a wrong test: they run `unlock_tests` in their own
   terminal; you fix the test on main and commit it; `verify_red` (tasks
-  already merged are now expected green, the rest red); `draft_check`;
+  already merged are now expected green, the rest red); `draft_check` if the
+  project has it on;
   `lock_tests`; then `orchestrate` again. The new run keeps as merged every
   task whose tests the fix didn't touch, brings main into the stuck task's
   branch so it gets the fixed test while keeping its code, and carries on.
@@ -204,11 +205,12 @@ The way through is a round of fix tasks, and it needs no unlock:
    fix touches as `files` (they may overlap earlier tasks — those waves are
    done). Add a short `### Task N` section to the plan markdown too. Leave
    it uncommitted.
-3. `draft_check <plan.json>` → `--clean` (the new tests must pass on a draft
-   fix written without them), then `lock_fix_tasks <plan.json>`. It refuses
-   anything that isn't an addition — a changed locked test or task, a new
-   `conftest.py`, a task outside the new wave, a fix test that already
-   passes — then commits and relocks.
+3. If the project has `draft_check: true`, run `draft_check <plan.json>` →
+   `--clean` (the new tests must pass on a draft fix written without them).
+   Then `lock_fix_tasks <plan.json>`. It refuses anything that isn't an
+   addition — a changed locked test or task, a new `conftest.py`, a task
+   outside the new wave, a fix test that already passes — then commits and
+   relocks.
 4. `orchestrate` (only the fix tasks run), `final_verify`, `hack_scan`, and
    the review again.
 
@@ -220,7 +222,7 @@ ones.
 
 A wrong *existing* test is not a fix task — it is what the test-fix step is
 for while tasks run; after the end it goes through your human partner
-(`unlock_tests`, edit, `verify_red`, `draft_check`, `lock_tests`; its task
+(`unlock_tests`, edit, `verify_red`, `draft_check` if on, `lock_tests`; its task
 becomes *reopened* and `orchestrate` reruns just that task).
 
 Two exceptions keep this from being bureaucracy. Commits touching only

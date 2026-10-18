@@ -185,7 +185,28 @@ Reading an ORM attribute after `expire_all()`, awaiting on the wrong loop, a
 fixture that can't do what the test asks — the stub raises
 `NotImplementedError` before the test reaches the broken line, so the test
 looks properly red. It is found only by running it on real code, and there is
-none yet. `draft_check` makes some:
+none yet.
+
+The orchestrator catches such a test after the fact: a task stuck on it gets
+an independent draft, then a test fix and a relock (superpowers:orchestrate).
+That costs a worker's iterations and an escalation first, for that one task.
+`draft_check` catches it before the lock, for every task, at the price of a
+draft per task. It is off by default (`draft_check: false` in
+`pipeline.yaml`). Suggest turning it on to your human partner — it is set
+before the lock, since `pipeline.yaml` is locked too — when:
+
+- **the tests touch a database, sessions or transactions** — expiry,
+  rollbacks, lazy loading, commits between steps: the mechanics that break
+  a test for every implementation live here;
+- **the tests share state** — fixtures with a scope wider than a test,
+  module-level singletons, an event loop or clock several tests use, fakes
+  that keep records between calls;
+- **`.pipeline/test-lessons.md` already holds several entries** — this
+  project's tests have gone wrong before, and a draft per task is cheaper
+  than a stuck task per mistake.
+
+For pure computation with hand-checked literals (see the reference check
+above) it rarely pays. With it on:
 
 ```bash
 draft_check <plan.json>
@@ -213,8 +234,9 @@ Then `draft_check <plan.json> --rerun` (same drafts, current tests) until it
 exits 0, and `draft_check --clean` to delete the copy. `lock_tests` refuses
 without a passing check whose test hashes match what it locks, and while the
 copy exists — code written from the spec is still code a worker could copy.
-Turning the check off is `draft_check: false` in `pipeline.yaml`, a decision
-for your human partner, not a shortcut.
+Once it is on, switching it off to get past a failing check is not a
+shortcut you take: it is your human partner's call, and the failing test is
+the thing to look at.
 
 ```bash
 lock_tests <plan.json>
@@ -244,7 +266,7 @@ a relock works on a half-built plan.
 
 Report in a few lines: tests per task (the `lock_tests` summary), what wave
 0 delivered, which tasks' expected values you checked against a throwaway
-reference (and that it is deleted), what `draft_check` found — each test
+reference (and that it is deleted), whether `draft_check` ran and what it found — each test
 that failed on a draft, whether the test or the draft was wrong, the lessons
 you added — and anything in the spec you could not pin with a test — those
 are the places a worker's result needs a human look. Then use

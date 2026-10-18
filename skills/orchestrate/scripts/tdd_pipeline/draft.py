@@ -21,7 +21,7 @@ is wrong — fix it in the repo and add a lesson — or the draft is — fix the
 draft in the copy, by the spec, and `--rerun`. Exit 0 only when every
 drafted task's tests pass. The verdict is recorded in
 .pipeline/logs/draft-check.json with the hash of every test file;
-lock_tests insists on a passing record matching the tests it locks, and on
+with `draft_check: true` in pipeline.yaml (off by default), lock_tests insists on a passing record matching the tests it locks, and on
 the copy being gone (`--clean`): code that saw no test is still code a
 worker could copy.
 

@@ -77,9 +77,11 @@ DEFAULTS: dict[str, Any] = {
     # and relocks. At most this many such rounds per task.
     "max_test_fixes": 2,
     "test_fix_model": "opus",
-    # write-tests proves every task's tests passable on a throwaway draft
-    # written by draft_model from the spec alone; lock_tests insists on it.
-    "draft_check": True,
+    # draft_check: true makes write-tests prove every task's tests passable
+    # on a throwaway draft by draft_model, written from the spec alone, and
+    # lock_tests insist on it. Off by default; the orchestrator's test-fix
+    # step drafts a stuck task regardless (draft_model is used either way).
+    "draft_check": False,
     "draft_model": "sonnet",
     # Review → fix-task rounds after the final step (lock_fix_tasks).
     "max_fix_rounds": 2,

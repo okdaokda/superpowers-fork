@@ -227,8 +227,8 @@ behind checks a script decides by exit code.
 ```
 writing-plans ─► plan.md + plan.json (tasks: id, desc, tests, files, wave)
 write-tests   ─► reads .pipeline/test-lessons.md · wave 0 written whole ·
-                 tests + stubs for waves 1+ · verify_red · draft_check (tests
-                 pass on a draft written without them) · lock_tests
+                 tests + stubs for waves 1+ · verify_red · [draft_check: tests
+                 pass on a draft written without them, if on] · lock_tests
                  → commit tagged tests-locked
 orchestrate   ─► per wave: worktree task/<id> → claude -p (sonnet) until the
                  task's tests pass → escalate to opus → merge one by one:
@@ -263,9 +263,11 @@ in the project's environment, and the `claude` CLI logged in.
      start servers or touch a database.
 3. write-tests then writes wave 0 and the tests (after reading
    `.pipeline/test-lessons.md`), runs `verify_red` until it passes,
-   `draft_check` until it passes — Sonnet implements each task from the spec
-   in a copy of the project without tests and without `.git`, and the tests
-   must pass on it — then `lock_tests`. From here the tests,
+   and — when `draft_check: true` (off by default; worth it for tests with a
+   database, sessions or shared state) — `draft_check` until it passes:
+   Sonnet implements each task from the spec in a copy of the project
+   without tests and without `.git`, and the tests must pass on it. Then
+   `lock_tests`. From here the tests,
    `pipeline.yaml`, the plan and the hook are locked; they change only
    through the pipeline's own relocks (below) or `unlock_tests`, run by a
    person in a terminal.
@@ -280,7 +282,7 @@ in the project's environment, and the `claude` CLI logged in.
 5. On exit 0: `final_verify`, `hack_scan`, and the hack review, which also
    reviews every test repair.
 6. Fixes after the review go through the pipeline too: a failing test per
-   LIKELY finding, `"fix": true` tasks in a new last wave, `draft_check`,
+   LIKELY finding, `"fix": true` tasks in a new last wave, `draft_check` if on,
    `lock_fix_tasks` (no unlock: it only accepts additions), orchestrate. At
    most `max_fix_rounds` rounds. While the pipeline is open, `final_verify`
    fails on any code commit to main that isn't a recorded task merge —
@@ -299,7 +301,7 @@ project root:
 | `pipeline_init` | prepare the project (see step 2) | 0 / 2 |
 | `verify_red PLAN` | wave 0 green, every later test red from a stub | 0 / 1 |
 | `draft_check PLAN [--rerun] \| --clean` | tests pass on a draft written from the spec without them | 0 / 1 |
-| `lock_tests PLAN` | verify_red and a passed draft_check, then hash, commit, tag `tests-locked` | 0 / 1 |
+| `lock_tests PLAN` | verify_red (and a passed draft_check, if on), then hash, commit, tag `tests-locked` | 0 / 1 |
 | `lock_fix_tasks PLAN` | after the final step: add fix tasks and relock, no terminal needed | 0 / 1 / 3 |
 | `check_lock [--ref R]` | R against the tag: modified / added / deleted tests | 0 / 1 / 3 |
 | `orchestrate` | run the waves | 0 done, 1 stopped, 2 preflight, 3 paused |
