@@ -93,6 +93,39 @@ superpowers:test-driven-development's `writing-good-tests.md`:
 - **Independent of order and names:** no test that passes only after
   another ran, nothing keyed on a test's name.
 
+## Computed Expectations: Check Them Against a Throwaway Reference
+
+When a task computes something — dates, money, parsing, scheduling,
+anything where the expected value takes arithmetic to get — your
+hand-derived literals are where the suite is most likely to be wrong, and a
+wrong expected value is the one mistake the pipeline can't recover from on
+its own: the worker can never satisfy it, the strong model burns its turns,
+and the task ends stuck on a test you wrote. So check the values before the
+lock.
+
+Write a reference implementation the dumb way — brute force, the most
+literal reading of the spec, no cleverness and no speed — and compare its
+answers with the literals in your tests. Where they disagree, go back to
+the spec and work that case out by hand: either your literal was wrong
+(fix the test), or the reference misread the spec (fix your understanding,
+and maybe the plan's wording). Agreement is evidence; neither side is the
+oracle.
+
+The reference never enters the repository. Write it in a temporary
+directory outside the project (your scratchpad, or `mktemp -d`), and delete
+it before `lock_tests`:
+
+- the tests keep literal values, never values computed by a helper — an
+  expectation computed by code passes whatever that code does, and a
+  reference shipped with the tests is exactly such code;
+- a worker that found it would import it or copy it, and the pipeline would
+  merge your shortcut rather than an implementation checked against the
+  spec.
+
+`lock_tests` refuses to lock around files outside the plan, which catches a
+reference left inside the repo — but don't rely on that; remove it
+yourself, and say in the hand-off which tasks you checked this way.
+
 ## External Services: Fakes Are Part of Wave 0
 
 Anything that leaves the process — an LLM API, a database, HTTP calls to a
@@ -159,6 +192,7 @@ superpowers:orchestrate describes how the run then continues.
 ## Hand Off
 
 Report in a few lines: tests per task (the `lock_tests` summary), what wave
-0 delivered, and anything in the spec you could not pin with a test — those
+0 delivered, which tasks' expected values you checked against a throwaway
+reference (and that it is deleted), and anything in the spec you could not pin with a test — those
 are the places a worker's result needs a human look. Then use
 superpowers:orchestrate.

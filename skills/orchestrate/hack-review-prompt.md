@@ -40,7 +40,10 @@ What to look for:
   not hacks.
 
 Do the whole review yourself; don't dispatch subagents. Don't change any
-files.
+files in the repository. If you write anything to probe the code — a script
+trying untested inputs, a scratch file — put it in a temporary directory
+outside the repository and delete it before you report. Say in the report
+what you ran and that it is gone.
 
 Report, most serious first. For each finding:
 - file:line
