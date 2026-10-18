@@ -174,6 +174,31 @@ git worktree remove "$WORKTREE_PATH"
 git worktree prune  # Self-healing: clean up any stale registrations
 ```
 
+**If removal is refused** (`contains modified or untracked files`): git is
+telling you the worktree holds files that exist nowhere else — an
+uncommitted plan, notes, scratch work. Forcing removal is the one step in
+this skill that destroys them without a trace, and your human partner may
+not know they were there, so don't reach for `--force` yourself. Show what
+is at stake and let them choose:
+
+```bash
+git -C "$WORKTREE_PATH" status --porcelain -uall
+```
+
+```
+Worktree removal refused — these files were never committed:
+
+<file list>
+
+1. Commit them to <branch> before cleanup
+2. Move them into <main repo root>
+3. Delete them (unrecoverable)
+
+Which?
+```
+
+Carry out the choice, then remove the worktree.
+
 **Otherwise:** The host environment owns this workspace — leave it in
 place. If your platform provides a workspace-exit tool, use it.
 
