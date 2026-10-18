@@ -95,6 +95,32 @@ if [ -n "$SPECIFIC_TEST" ]; then
     tests=("$SPECIFIC_TEST")
 fi
 
+# run_with_timeout SECONDS CMD...: GNU `timeout` where available (Linux,
+# coreutils' gtimeout on macOS), else a perl fallback — stock macOS ships
+# neither, and without one every test reported FAIL before it ran. Keeps
+# timeout's contract: exit 124 when the limit is hit.
+run_with_timeout() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$secs" "$@"
+    else
+        perl -e '
+            my $t = shift;
+            my $pid = fork;
+            die "fork: $!" unless defined $pid;
+            if ($pid == 0) { exec @ARGV or exit 127 }
+            local $SIG{ALRM} = sub { kill "TERM", $pid; sleep 2; kill "KILL", $pid; exit 124 };
+            alarm $t;
+            waitpid $pid, 0;
+            alarm 0;
+            exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+        ' "$secs" "$@"
+    fi
+}
+
 # Track results
 passed=0
 failed=0
@@ -122,7 +148,7 @@ for test in "${tests[@]}"; do
     start_time=$(date +%s)
 
     if [ "$VERBOSE" = true ]; then
-        if timeout "$TIMEOUT" bash "$test_path"; then
+        if run_with_timeout "$TIMEOUT" bash "$test_path"; then
             end_time=$(date +%s)
             duration=$((end_time - start_time))
             echo ""
@@ -142,7 +168,7 @@ for test in "${tests[@]}"; do
         fi
     else
         # Capture output for non-verbose mode
-        if output=$(timeout "$TIMEOUT" bash "$test_path" 2>&1); then
+        if output=$(run_with_timeout "$TIMEOUT" bash "$test_path" 2>&1); then
             end_time=$(date +%s)
             duration=$((end_time - start_time))
             echo "  [PASS] (${duration}s)"
