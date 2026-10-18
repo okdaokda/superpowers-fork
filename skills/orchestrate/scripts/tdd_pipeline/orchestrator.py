@@ -197,18 +197,10 @@ class Orchestrator:
 
     def _env(self, task: Task, wt: Path) -> dict:
         # Distinct per task, so parallel test runs never share a port or a DB.
-        port = self.cfg["port_base"] + self.slots[task.id]
-        env = {"TDD_TASK_ID": task.id, "TDD_PORT": str(port)}
-        for k, v in self.cfg["env"].items():
-            env[str(k)] = str(v).replace("{id}", task.id).replace("{port}", str(port)).replace("{worktree}", str(wt))
-        return env
+        return runner.task_env(self.cfg, task.id, self.cfg["port_base"] + self.slots[task.id], wt)
 
-    def _main_env(self) -> dict:
-        port = self.cfg["port_base"] + len(self.plan.tasks)
-        env = {"TDD_TASK_ID": "main", "TDD_PORT": str(port)}
-        for k, v in self.cfg["env"].items():
-            env[str(k)] = str(v).replace("{id}", "main").replace("{port}", str(port)).replace("{worktree}", str(self.root))
-        return env
+    def _main_env(self, where: Path | None = None) -> dict:
+        return runner.task_env(self.cfg, "main", self.cfg["port_base"] + len(self.plan.tasks), where or self.root)
 
     def _worktree(self, task: Task) -> Path:
         wt = self.wt_dir / f"task-{task.id}"

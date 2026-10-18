@@ -115,6 +115,30 @@ def cmd_lock_tests(args: list[str]) -> int:
     return rc
 
 
+def cmd_draft_check(args: list[str]) -> int:
+    from . import draft
+
+    root = config_mod.repo_root()
+    if args == ["--clean"]:
+        rc, lines = draft.clean(root)
+        print("\n".join(lines))
+        return rc
+    if len(args) not in (1, 2) or (len(args) == 2 and args[1] != "--rerun") or args[0].startswith("-"):
+        _err("usage: draft_check PLAN_JSON [--rerun] | draft_check --clean")
+        return 2
+    cfg = config_mod.load(root)
+    try:
+        plan, rel = _load_plan(root, cfg, args[0])
+    except plan_mod.PlanError as e:
+        return _print_plan_errors("draft_check", e)
+    if len(args) == 2:
+        rc, lines = draft.rerun(root, cfg, plan, rel)
+    else:
+        rc, lines = draft.check(root, cfg, plan, rel, log=lambda m: print(m, flush=True))
+    print("\n".join(lines))
+    return rc
+
+
 def cmd_check_lock(args: list[str]) -> int:
     from . import lock
 
@@ -236,6 +260,7 @@ COMMANDS = {
     "verify_red": cmd_verify_red,
     "lock_tests": cmd_lock_tests,
     "check_lock": cmd_check_lock,
+    "draft_check": cmd_draft_check,
     "final_verify": cmd_final_verify,
     "unlock_tests": cmd_unlock_tests,
 }

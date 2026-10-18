@@ -341,10 +341,19 @@ test_worker_settings() {
 import json, sys
 s = json.load(open(sys.argv[1]))
 want = {"superpowers@superpowers-fork": False, "playwright@x": False, "proj-plugin@y": False, "local-plugin@z": False}
-sys.exit(s != {"enabledPlugins": want})' "$out"; then
+sys.exit(s["enabledPlugins"] != want)' "$out"; then
         pass "worker-settings.json turns off every plugin enabled at user, project and local scope"
     else
         fail "worker-settings.json turns off every plugin enabled at user, project and local scope ($(cat "$out"))"
+    fi
+    if python3 -c '
+import json, sys
+s = json.load(open(sys.argv[1]))
+logs = sys.argv[2] + "/.pipeline/logs"
+sys.exit(s["permissions"]["deny"] != [f"Read(/{logs})", f"Read(/{logs}/**)"])' "$out" "$repo"; then
+        pass "worker-settings.json denies reading the main checkout's .pipeline/logs by absolute path (//…)"
+    else
+        fail "worker-settings.json denies reading the main checkout's .pipeline/logs by absolute path (//…) ($(cat "$out"))"
     fi
     if [[ "$out" == "$repo/.pipeline/worker-settings.json" ]]; then
         pass "worker-settings.json lands under .pipeline/"
@@ -622,6 +631,73 @@ PY
     cd "$REPO_ROOT"
 }
 
+# ---------------------------------------------------------------- draft_check
+
+test_draft_check() {
+    echo "--- draft_check: tests passable on an independent draft ---"
+    local repo scn="$TEST_ROOT/draft.scn"
+    mkdir -p "$scn"
+    repo="$(make_calc draft)"
+    add_cli_task "$repo"
+    set_cfg "$repo" worker_cmd "[\"python3\", \"$FAKE_WORKER\", \"$scn/scenario.json\"]" draft_check true
+    write_scenario "$scn/scenario.json" '{
+      "2": {"draft": {"calc/ops.py": "@OPS"}},
+      "3": {"draft": {"calc/parse.py": "@PARSE"}, "draft_extra": {"calc/other.py": "X = 1\n"}},
+      "4": {"draft": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    expect_rc "lock_tests refuses without a draft check" 1 "no draft check for this plan" "$BIN/lock_tests" plan.json
+    expect_rc "draft_check passes when every task's tests pass on the drafts" 0 "draft_check: ok" "$BIN/draft_check" plan.json
+    rcheck "one draft per worker task, none for wave 0" "$repo" \
+        'sorted(c["task"] for c in calls if c["role"] == "draft") == ["2", "3", "4"]'
+    rcheck "the drafts saw no tests, no conftest and no .git" "$repo" \
+        'all(not c["sees_tests"] and not c["has_git"] for c in calls if c["role"] == "draft")'
+    rcheck "drafts ran outside the repository" "$repo" \
+        'all(not c["cwd"].startswith(os.getcwd()) for c in calls if c["role"] == "draft")'
+    local copy
+    copy="$(python3 -c 'import json; print(json.load(open(".pipeline/logs/draft-check.json"))["copy"])')"
+    if [[ -f "$copy/calc/ops.py" && ! -e "$copy/calc/other.py" ]]; then
+        pass "a draft write outside the task's files is discarded"
+    else
+        fail "a draft write outside the task's files is discarded"
+    fi
+    if python3 - "$copy" "$repo" <<'PY2'; then
+import json, sys
+from pathlib import Path
+s = json.load(open(Path(sys.argv[1]).parent / "draft-settings.json"))
+root = str(Path(sys.argv[2]).resolve())
+sys.exit(not (f"Read(/{root}/**)" in s["permissions"]["deny"] and all(v is False for v in s["enabledPlugins"].values())))
+PY2
+        pass "the draft's settings deny reading the whole main checkout (//abs/**), plugins off"
+    else
+        fail "the draft's settings deny reading the whole main checkout (//abs/**), plugins off"
+    fi
+    expect_rc "lock_tests refuses while the draft copy exists" 1 "the draft copy still exists" "$BIN/lock_tests" plan.json
+
+    sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak
+    expect_rc "lock_tests refuses when tests changed since the check" 1 "tests changed since the draft check passed \(tests/test_parse.py\)" "$BIN/lock_tests" plan.json
+    expect_rc "a test no implementation can pass fails on the draft, named" 1 "test_parse.py::test_precedence — failed" "$BIN/draft_check" plan.json --rerun
+    expect_rc "lock_tests refuses after a failed draft check" 1 "the last draft check failed \(3\)" "$BIN/lock_tests" plan.json
+    sed -i.bak 's/== 15/== 14/' tests/test_parse.py && rm tests/test_parse.py.bak
+    local ndraft
+    ndraft="$(grep -c '"role": "draft"' "$scn/calls.log")"
+    expect_rc "--rerun after fixing the test passes, without redrafting" 0 "draft_check: ok" "$BIN/draft_check" plan.json --rerun
+    if [[ "$(grep -c '"role": "draft"' "$scn/calls.log")" == "$ndraft" ]]; then pass "--rerun reuses the drafts"; else fail "--rerun reuses the drafts"; fi
+    expect_rc "--clean deletes the copy" 0 "deleted" "$BIN/draft_check" --clean
+    if [[ ! -e "$copy" && ! -e "$(dirname "$copy")" ]]; then pass "the copy and its settings are gone"; else fail "the copy and its settings are gone"; fi
+    expect_rc "with a passing check and no copy, lock_tests locks" 0 "locked" "$BIN/lock_tests" plan.json
+    git rm -q --cached .pipeline/test-lessons.md && rm .pipeline/test-lessons.md && git commit -q -m "a project from before test lessons"
+    git tag -d tests-locked >/dev/null
+    "$BIN/draft_check" plan.json >/dev/null && "$BIN/draft_check" --clean >/dev/null
+    if [[ -f .pipeline/test-lessons.md ]] && "$BIN/lock_tests" plan.json >/dev/null \
+        && git show --name-only --format= HEAD | grep -q "^.pipeline/test-lessons.md$"; then
+        pass "in a project initialised before lessons existed, draft_check creates the file and the lock commit carries it"
+    else
+        fail "in a project initialised before lessons existed, draft_check creates the file and the lock commit carries it"
+    fi
+    cd "$REPO_ROOT"
+}
+
 # ---------------------------------------------------------------- orchestrate
 
 FAKE_WORKER="$SCRIPT_DIR/tdd-fake-worker.py"
@@ -656,7 +732,7 @@ rcheck() {
     if (cd "$repo" && python3 - "$scn/calls.log" "$expr" <<'PY'); then
 import json, os, subprocess, sys
 log, expr = sys.argv[1], sys.argv[2]
-r = json.load(open(".pipeline/report.json"))
+r = json.load(open(".pipeline/report.json")) if os.path.exists(".pipeline/report.json") else {}
 calls = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
 def mine(tid, kind=None):
     return [c for c in calls if c["task"] == tid and (kind is None or c["kind"] == kind)]
@@ -1139,6 +1215,7 @@ main() {
     test_lock
     test_final_verify
     test_hack_scan
+    test_draft_check
     test_orchestrate_preflight
     test_orchestrate_happy
     test_orchestrate_stuck

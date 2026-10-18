@@ -16,7 +16,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 WORKER_SETTINGS_REL = ".pipeline/worker-settings.json"
+LOGS_REL = ".pipeline/logs"
 WORKER_ENV_FLAG = "TDD_PIPELINE_WORKER"
+# Which kind of `claude -p` session this is; the fake worker in the
+# pipeline's own tests behaves by it. worker / escalation / draft / test_fix.
+ROLE_ENV = "TDD_ROLE"
 
 # A throttled or overloaded API never counts as a failed attempt: the worker
 # didn't get to try. It is recognized only from service fields of the
@@ -115,11 +119,14 @@ def test_tool_rules(test_command: str) -> list[str]:
     return [f"Bash({test_command})", f"Bash({test_command} 2>&1)"]
 
 
-def build_command(cfg, *, model: str, session: str, settings_path: Path, test_command: str, add_dirs: list[Path]) -> list[str]:
+def build_command(
+    cfg, *, model: str, session: str, settings_path: Path, test_command: str | None, add_dirs: list[Path]
+) -> list[str]:
+    """`claude -p` for one turn. test_command None: no shell at all (draft, test fixer)."""
     if cfg["worker_cmd"] is not None:
         wc = cfg["worker_cmd"]
         return list(wc) if isinstance(wc, list) else shlex.split(wc)
-    tools = list(cfg["worker_allowed_tools"]) + test_tool_rules(test_command)
+    tools = list(cfg["worker_allowed_tools"]) + (test_tool_rules(test_command) if test_command else [])
     cmd = [
         "claude", "-p",
         "--model", model,
@@ -135,10 +142,22 @@ def build_command(cfg, *, model: str, session: str, settings_path: Path, test_co
     return cmd
 
 
-def run_turn(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: int) -> Turn:
+def run_turn(
+    cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: int, role: str = "worker", add_dirs: list[Path] | None = None
+) -> Turn:
+    """One `claude -p` call. Every role but the test fixer runs as a guarded worker:
+    the fixer's whole job is editing tests, which the guard hook would block;
+    the script checks its diff instead."""
     full_env = dict(os.environ)
     full_env.update(env)
-    full_env[WORKER_ENV_FLAG] = "1"
+    full_env[ROLE_ENV] = role
+    # What the session may read besides its cwd, for the pipeline's own tests
+    # (a worker_cmd stand-in can't see the --add-dir flags).
+    full_env["TDD_ADD_DIRS"] = os.pathsep.join(str(d) for d in (add_dirs or []))
+    if role == "test_fix":
+        full_env.pop(WORKER_ENV_FLAG, None)
+    else:
+        full_env[WORKER_ENV_FLAG] = "1"
     start = time.monotonic()
     try:
         proc = subprocess.run(
@@ -179,8 +198,10 @@ ENDING = (
 )
 
 
-def first_prompt(task, plan, test_command: str, tail: str, digest: list[str]) -> str:
+def first_prompt(task, plan, test_command: str, tail: str, digest: list[str], note: str = "") -> str:
     p = task_brief(task, plan, test_command)
+    if note:
+        p += f"\n{note}\n"
     if digest:
         p += "\nAn earlier session already tried this task; its tests still failed after each attempt:\n"
         p += "".join(f"- {d}\n" for d in digest)
@@ -193,7 +214,7 @@ def resume_prompt(tail: str) -> str:
     return f"The tests still fail. Latest output:\n```\n{tail}\n```\nContinue.\n" + ENDING
 
 
-def escalation_prompt(task, plan, test_command: str, tail: str, digest: list[str], log_dir: Path) -> str:
+def escalation_prompt(task, plan, test_command: str, tail: str, digest: list[str], log_dir: Path, note: str = "") -> str:
     p = task_brief(task, plan, test_command)
     p += (
         f"\nA cheaper model tried this task {len(digest)} times and its tests still fail. The log of every attempt "
@@ -201,6 +222,8 @@ def escalation_prompt(task, plan, test_command: str, tail: str, digest: list[str
         "whether the failure is in the implementation or in a test that contradicts the spec.\n"
         "Their summaries:\n" + "".join(f"- {d}\n" for d in digest)
     )
+    if note:
+        p += f"\n{note}\n"
     p += f"\nCurrent output of the task's tests:\n```\n{tail}\n```\n"
     p += ENDING + (
         "Also end with one line `HYPOTHESIS: code — <why>` or `HYPOTHESIS: test — <which test, why>` saying where "
@@ -220,7 +243,19 @@ def _enabled_plugins(path: Path) -> list[str]:
     return [name for name, on in plugins.items() if on]
 
 
-def worker_settings(root: Path, home: Path | None = None) -> dict:
+def deny_read_rules(dirs: list[Path]) -> list[str]:
+    """Deny rules closing whole directories to Read — and so to Glob and Grep,
+    which Claude Code checks against Read rules. `//` makes the path absolute
+    (a single leading slash would be relative to the settings file). Deny wins
+    over allow rules and over --add-dir."""
+    rules = []
+    for d in dirs:
+        a = str(Path(d).resolve()).rstrip("/")
+        rules += [f"Read(/{a})", f"Read(/{a}/**)"]
+    return rules
+
+
+def worker_settings(root: Path, home: Path | None = None, deny_read: list[Path] | None = None) -> dict:
     """Settings passed to every worker with --settings.
 
     Turns off every plugin enabled at user, project or local scope. A worker
@@ -232,6 +267,12 @@ def worker_settings(root: Path, home: Path | None = None) -> dict:
     done with settings and not with --bare (that drops hooks too).
 
     Flag settings outrank user/project/local, so `false` here wins.
+
+    The main checkout's .pipeline/logs is closed to reading (deny_read
+    defaults to it): it holds the drafts of independent implementations,
+    other tasks' attempts and the strong model's notes — a worker that read
+    the draft would copy it instead of implementing the spec. Roles that need
+    a task's logs (escalation, test fixer) get a copy outside the repository.
     """
     home = home or Path.home()
     sources = [
@@ -241,7 +282,8 @@ def worker_settings(root: Path, home: Path | None = None) -> dict:
         root / ".claude" / "settings.local.json",
     ]
     names = sorted({n for src in sources for n in _enabled_plugins(src)})
-    return {"enabledPlugins": {n: False for n in names}}
+    deny = deny_read_rules([root / LOGS_REL] if deny_read is None else deny_read)
+    return {"enabledPlugins": {n: False for n in names}, "permissions": {"deny": deny}}
 
 
 def write_worker_settings(root: Path, home: Path | None = None) -> Path:
@@ -249,3 +291,19 @@ def write_worker_settings(root: Path, home: Path | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(worker_settings(root, home), indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def copy_logs(src: Path, dst: Path, include_drafts: bool = False) -> Path:
+    """Refresh a copy of a task's logs outside the repository, for --add-dir.
+
+    Drafts stay out unless asked for: an escalating model that saw an
+    independent draft would copy it rather than fix the worker's code.
+    """
+    import shutil
+
+    target = dst / "logs"
+    if target.exists():
+        shutil.rmtree(target)
+    skip = ["setup.done"] + ([] if include_drafts else ["draft-*"])
+    shutil.copytree(src, target, ignore=shutil.ignore_patterns(*skip))
+    return target

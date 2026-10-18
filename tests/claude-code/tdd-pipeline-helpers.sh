@@ -34,7 +34,7 @@ make_calc() {
         cd "$repo" || exit 1
         commit_all "docs" >/dev/null
         "$BIN/pipeline_init" >/dev/null
-        sed -i.bak 's|^test_cmd: .*|test_cmd: "python3 -m pytest -q {tests}"|' pipeline.yaml && rm pipeline.yaml.bak
+        sed -i.bak 's|^test_cmd: .*|test_cmd: "python3 -m pytest -q {tests}"|; s|^draft_check: true|draft_check: false|' pipeline.yaml && rm pipeline.yaml.bak
         mkdir -p calc tests
         : >calc/__init__.py
         printf '[project]\nname = "calc"\nversion = "0.1.0"\n' >pyproject.toml

@@ -46,7 +46,7 @@ def _reason(el: ET.Element) -> str:
 
 
 class PytestAdapter(Adapter):
-    def run_detailed(self, test_cmd, tests, root, cwd, timeout):
+    def run_detailed(self, test_cmd, tests, root, cwd, timeout, env=None):
         report = Report()
         present = []
         for t in tests:
@@ -60,7 +60,7 @@ class PytestAdapter(Adapter):
         with tempfile.TemporaryDirectory(prefix="tdd-pipeline-") as tmp:
             xml_path = Path(tmp) / "junit.xml"
             cmd = runner.expand(test_cmd, tests=present, root=root, worktree=cwd) + f" {FLAGS} --junitxml={xml_path}"
-            report.result = runner.run_shell(cmd, cwd=cwd, timeout=timeout)
+            report.result = runner.run_shell(cmd, cwd=cwd, timeout=timeout, env=env)
             if report.result.timed_out:
                 report.fatal = f"test run timed out after {timeout}s"
                 return report

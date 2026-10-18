@@ -21,6 +21,14 @@ Scenario, per task id (all keys optional):
   "kill_parent_at": N      on counted call N, SIGTERM the orchestrator, then exit
   "move_tag": true         on the first call, move tests-locked to main~1
   "hypothesis": "..."      HYPOTHESIS line on escalation calls
+  "draft": {path: text}    what a draft session (TDD_ROLE=draft) writes
+  "draft_extra": {...}     draft writes outside the task's files (discarded)
+  "test_fix": [ {"files": {path: text}, "delete": [path], "result": "..."} ]
+                           the N-th test-fixer call (TDD_ROLE=test_fix) writes
+                           these and answers with `result` (the VERDICT/... lines)
+
+Calls are counted per role group: drafts and test fixes don't advance a
+worker's solve_at.
 
 Every call appends a JSON line to calls.log next to the scenario file.
 """
@@ -44,7 +52,9 @@ def main():
     calls = []
     if log_path.exists():
         calls = [json.loads(l) for l in log_path.read_text().splitlines() if l.strip()]
-    mine = [c for c in calls if c["task"] == tid]
+    role = os.environ.get("TDD_ROLE", "worker")
+    group = "worker" if role in ("worker", "escalation") else role
+    mine = [c for c in calls if c["task"] == tid and c.get("group", "worker") == group]
     rate_limited_so_far = sum(1 for c in mine if c["kind"] == "rate_limited")
     counted = sum(1 for c in mine if c["kind"] != "rate_limited") + 1
 
@@ -60,6 +70,14 @@ def main():
         "cwd": os.getcwd(),
         "digest_in_prompt": "An earlier session already tried" in prompt,
         "logs_in_prompt": "The log of every attempt" in prompt,
+        "role": role,
+        "group": group,
+        "add_dirs": [d for d in os.environ.get("TDD_ADD_DIRS", "").split(os.pathsep) if d],
+        "independent_note": "passes on an independent implementation" in prompt,
+        "draft_in_prompt": "independent draft" in prompt.lower(),
+        "sees_tests": any(Path(".").glob("tests/*.py")) or any(Path(".").rglob("conftest.py")),
+        "has_git": Path(".git").exists(),
+        "prompt_head": prompt[:4000],
     }
 
     def emit(result, is_error=False, kind="ok", **service):
@@ -76,6 +94,24 @@ def main():
             "total_cost_usd": 0.01,
             **service,
         }))
+
+    if role == "draft":
+        for path, text in {**(spec.get("draft") or {}), **(spec.get("draft_extra") or {})}.items():
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(text)
+        emit("Drafted.\nDRAFT: call %d" % counted)
+        return
+
+    if role == "test_fix":
+        fixes = spec.get("test_fix") or []
+        fx = fixes[min(counted, len(fixes)) - 1] if fixes else {"result": "VERDICT: code\nWHY: nothing scripted"}
+        for path, text in (fx.get("files") or {}).items():
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(text)
+        for path in fx.get("delete") or []:
+            Path(path).unlink()
+        emit("Looked at the test.\n" + fx.get("result", ""))
+        return
 
     # A real limit is signalled in service fields; the result text stays bland
     # on purpose, so the orchestrator is tested on the field, not the words.

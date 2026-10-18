@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Prove the plan's tests passable before they are locked: a cheap model writes a
+# throwaway implementation of every task not yet implemented, from the spec
+# alone, in a copy of the project without tests and without .git; then the
+# tests run on it. Exit 0 when every drafted task's tests pass, 1 with the
+# failing tests and the copy's path. --rerun runs the current tests again on
+# the same drafts; --clean deletes the copy (lock_tests insists on both a
+# passing check and a deleted copy).
+#
+# Usage: draft_check PLAN_JSON [--rerun] | draft_check --clean
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" draft_check "$@"

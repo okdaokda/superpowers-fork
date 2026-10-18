@@ -29,7 +29,7 @@ import secrets
 import sys
 from pathlib import Path
 
-from . import gitutil, paths
+from . import gitutil, lessons, paths
 from .config import Config
 from .gitutil import LOCK_FILE, LOCK_TAG
 from .plan import Plan
@@ -60,7 +60,7 @@ def _candidates(root: Path, cfg: Config, plan: Plan) -> list[str]:
 
 def _allowed_change(path: str, cfg: Config, plan: Plan, plan_path: str) -> bool:
     rules = {"test_dirs": cfg["test_dirs"], "test_patterns": cfg["test_patterns"], "protected": cfg["protected"]}
-    if path in (LOCK_FILE, plan_path, plan.plan, plan.spec) or _locked_kind(path, rules):
+    if path in (LOCK_FILE, plan_path, plan.plan, plan.spec, lessons.LESSONS_REL) or _locked_kind(path, rules):
         return True
     return any(paths.covers(f, path) for t in plan.tasks for f in t.files)
 
@@ -79,9 +79,15 @@ def lock_tests(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple[int
             f"  {p}" for p in unrelated
         ]
 
-    vr = verify_red(root, cfg, plan, *prior_state(root, plan, plan_path))
+    state = prior_state(root, plan, plan_path)
+    vr = verify_red(root, cfg, plan, *state)
     if not vr.ok:
         return 1, ["lock_tests: refused — verify_red fails:"] + [f"  - {v}" for v in vr.violations]
+    from .draft import gate
+
+    no_draft = gate(root, cfg, plan, plan_path, *state)
+    if no_draft:
+        return 1, ["lock_tests: refused — the tests are not shown passable (draft_check):"] + [f"  - {v}" for v in no_draft]
 
     changed = gitutil.status_paths(root)
     if changed:

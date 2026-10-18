@@ -51,3 +51,11 @@ def run_shell(cmd: str, cwd: Path, timeout: int, env: dict[str, str] | None = No
 def tail(text: str, lines: int) -> str:
     parts = text.rstrip("\n").splitlines()
     return "\n".join(parts[-lines:]) if lines else text
+
+
+def task_env(cfg, task_id: str, port: int, worktree: Path) -> dict[str, str]:
+    """TDD_TASK_ID, TDD_PORT and pipeline.yaml `env` with {id}/{port}/{worktree} filled in."""
+    env = {"TDD_TASK_ID": task_id, "TDD_PORT": str(port)}
+    for k, v in cfg["env"].items():
+        env[str(k)] = str(v).replace("{id}", task_id).replace("{port}", str(port)).replace("{worktree}", str(worktree))
+    return env

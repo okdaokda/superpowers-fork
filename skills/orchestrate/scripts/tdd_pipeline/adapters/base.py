@@ -44,5 +44,11 @@ class Report:
 
 class Adapter(ABC):
     @abstractmethod
-    def run_detailed(self, test_cmd: str, tests: list[str], root: Path, cwd: Path, timeout: int) -> Report:
-        """Run `tests` (repo-relative files) with per-test outcomes."""
+    def run_detailed(
+        self, test_cmd: str, tests: list[str], root: Path, cwd: Path, timeout: int, env: dict | None = None
+    ) -> Report:
+        """Run `tests` (paths relative to cwd) with per-test outcomes.
+
+        root is the main checkout ({root} in test_cmd, where the virtualenv
+        lives); cwd is where they run — the same, a worktree, or a draft copy.
+        """
