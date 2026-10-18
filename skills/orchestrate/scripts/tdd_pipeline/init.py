@@ -5,7 +5,8 @@ Idempotent; each step reports what it did or why it kept what was there:
   2. .pipeline/bin/guard_hook copied from the plugin;
   3. the PreToolUse hook merged into .claude/settings.json (other keys kept);
   4. .gitignore lines for worktrees and the pipeline's run artifacts;
-  5. a commit of the hook, settings and .gitignore — and only those paths.
+  5. .pipeline/test-lessons.md with its first lesson (kept if present);
+  6. a commit of the hook, settings, .gitignore and lessons — and only those paths.
 
 The commit matters: worker worktrees are git checkouts, so anything left
 uncommitted (or ignored) is simply absent there. A hook whose script is
@@ -23,6 +24,7 @@ import subprocess
 from pathlib import Path
 
 from . import config as config_mod
+from . import lessons
 
 LOCK_TAG_NAME = "tests-locked"
 HOOK_REL = ".pipeline/bin/guard_hook"
@@ -181,15 +183,21 @@ def run(root: Path) -> list[str]:
     else:
         report.append("kept      .gitignore (entries present)")
 
-    # 5. commit exactly these paths, whatever else is staged or dirty
-    paths = [HOOK_REL, SETTINGS_REL, ".gitignore"]
+    # 5. test lessons
+    if lessons.ensure(root):
+        report.append(f"created   {lessons.LESSONS_REL} (first lesson: ORM objects read after a session reset)")
+    else:
+        report.append(f"kept      {lessons.LESSONS_REL} (already present)")
+
+    # 6. commit exactly these paths, whatever else is staged or dirty
+    paths = [HOOK_REL, SETTINGS_REL, ".gitignore", lessons.LESSONS_REL]
     _git(root, "add", "--", *paths)
     if _git(root, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
         report.append("commit    nothing to commit")
     else:
         res = _git(
             root, "commit", "-q", "-m",
-            "Add: TDD pipeline guard hook, its settings entry and ignores (pipeline_init)",
+            "Add: TDD pipeline guard hook, its settings entry, ignores and test lessons (pipeline_init)",
             "--", *paths, check=False,
         )
         if res.returncode != 0:

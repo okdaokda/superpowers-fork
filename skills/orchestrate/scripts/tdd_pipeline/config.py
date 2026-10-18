@@ -71,6 +71,18 @@ DEFAULTS: dict[str, Any] = {
     "worker_model": "sonnet",
     "escalation_model": "opus",
     "escalation_iterations": 3,
+    # A task stuck with the strong model blaming a test: the orchestrator first
+    # has an independent draft (draft_model, no sight of the tests) try that
+    # test, and only if it fails there too lets test_fix_model repair the test
+    # and relocks. At most this many such rounds per task.
+    "max_test_fixes": 2,
+    "test_fix_model": "opus",
+    # write-tests proves every task's tests passable on a throwaway draft
+    # written by draft_model from the spec alone; lock_tests insists on it.
+    "draft_check": True,
+    "draft_model": "sonnet",
+    # Review → fix-task rounds after the final step (lock_fix_tasks).
+    "max_fix_rounds": 2,
     "worker_timeout": 1800,
     "test_timeout": 600,
     "port_base": 8100,
@@ -89,6 +101,8 @@ _INT_KEYS = (
     "fresh_session_every",
     "log_tail_lines",
     "escalation_iterations",
+    "max_test_fixes",
+    "max_fix_rounds",
     "worker_timeout",
     "test_timeout",
     "port_base",
@@ -112,7 +126,10 @@ _STR_KEYS = (
     "worktrees_dir",
     "worker_model",
     "escalation_model",
+    "test_fix_model",
+    "draft_model",
 )
+_BOOL_KEYS = ("draft_check",)
 
 
 class ConfigError(ValueError):
@@ -173,6 +190,9 @@ def validate(data: dict[str, Any], source: str = CONFIG_NAME) -> dict[str, Any]:
     for k in _STR_KEYS:
         if not isinstance(values[k], str):
             raise ConfigError(f"{source}: {k} must be a string")
+    for k in _BOOL_KEYS:
+        if not isinstance(values[k], bool):
+            raise ConfigError(f"{source}: {k} must be true or false")
     if values["runner"] != "pytest":
         raise ConfigError(f"{source}: runner {values['runner']!r} has no adapter (available: pytest)")
     if "{tests}" not in values["test_cmd"]:

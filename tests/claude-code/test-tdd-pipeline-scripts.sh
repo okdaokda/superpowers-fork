@@ -157,10 +157,16 @@ test_pipeline_init() {
 
     local committed
     committed="$(git show --name-only --format= HEAD | sort | tr '\n' ' ')"
-    if [[ "$committed" == ".claude/settings.json .gitignore .pipeline/bin/guard_hook " ]]; then
-        pass "init commit contains exactly the hook, settings and .gitignore"
+    if [[ "$committed" == ".claude/settings.json .gitignore .pipeline/bin/guard_hook .pipeline/test-lessons.md " ]]; then
+        pass "init commit contains exactly the hook, settings, .gitignore and test lessons"
     else
-        fail "init commit contains exactly the hook, settings and .gitignore (got: $committed)"
+        fail "init commit contains exactly the hook, settings, .gitignore and test lessons (got: $committed)"
+    fi
+    if grep -q "expire_all" .pipeline/test-lessons.md && grep -q "check the spec first" .pipeline/test-lessons.md \
+        && ! git check-ignore -q .pipeline/test-lessons.md; then
+        pass "test-lessons.md starts with the expire_all lesson and its caveat, and is not ignored"
+    else
+        fail "test-lessons.md starts with the expire_all lesson and its caveat, and is not ignored"
     fi
     if [[ -n "$(git status --porcelain -- pipeline.yaml)" ]]; then
         pass "pipeline.yaml is left uncommitted for review"
@@ -228,7 +234,8 @@ PY
     n_hooks="$(python3 -c 'import json; print(len(json.load(open(".claude/settings.json"))["hooks"]["PreToolUse"]))')"
     local n_deny
     n_deny="$(python3 -c 'import json; print(len(json.load(open(".claude/settings.json"))["permissions"]["deny"]))')"
-    if [[ "$n_hooks" == 1 && "$n_deny" == 11 && "$(git rev-parse HEAD)" == "$head_before" ]]; then
+    if [[ "$n_hooks" == 1 && "$n_deny" == 11 && "$(git rev-parse HEAD)" == "$head_before" ]] \
+        && [[ "$(grep -c '^## ' .pipeline/test-lessons.md)" == 1 ]]; then
         pass "second run adds no duplicate hook, no duplicate deny rules and no commit"
     else
         fail "second run adds no duplicate hook, no duplicate deny rules and no commit (hooks=$n_hooks deny=$n_deny)"

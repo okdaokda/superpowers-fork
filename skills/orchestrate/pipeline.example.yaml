@@ -77,6 +77,21 @@ worker_model: sonnet
 # A task still red after max_iterations gets one more round on this model.
 escalation_model: opus
 escalation_iterations: 3
+# Still red after escalation, and the strong model blames a test: an
+# independent draft (draft_model, written from the spec without seeing the
+# tests) runs that test first. Passes there → the test is fine, the worker
+# gets another round. Fails there too → test_fix_model repairs the test (spec
+# decides, never the worker's code), the script relocks, the task goes back to
+# the worker. Each such round counts toward max_test_fixes.
+max_test_fixes: 2
+test_fix_model: opus
+# Before the lock, every task's tests must pass on such a draft (draft_check);
+# lock_tests refuses otherwise. Turning it off is a decision for a person.
+draft_check: true
+draft_model: sonnet
+# After the final review: at most this many "review → fix tasks" rounds
+# through lock_fix_tasks, then the remaining findings go to a person.
+max_fix_rounds: 2
 worker_timeout: 1800 # seconds per worker call
 test_timeout: 600 # seconds per test run
 # Rate-limit / overload responses: wait and retry, never count as a failure.
