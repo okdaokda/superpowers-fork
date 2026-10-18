@@ -163,7 +163,29 @@ def cmd_worker_settings(args: list[str]) -> int:
     return 0
 
 
+def cmd_orchestrate(args: list[str]) -> int:
+    from . import lock
+    from .orchestrator import Orchestrator
+
+    if args:
+        _err("usage: orchestrate   (the plan comes from the lock)")
+        return 2
+    root = config_mod.repo_root()
+    cfg = config_mod.load(root)
+    manifest = lock.locked_manifest(root)
+    if not manifest:
+        _err("orchestrate: no tests-locked tag with a .tests.lock — run write-tests (lock_tests) first")
+        return 3
+    try:
+        plan, rel = _load_plan(root, cfg, str(root / manifest["plan"]))
+    except plan_mod.PlanError as e:
+        _print_plan_errors("orchestrate", e)
+        return 2
+    return Orchestrator(root, cfg, plan, rel, out=lambda m: print(m, flush=True)).run()
+
+
 COMMANDS = {
+    "orchestrate": cmd_orchestrate,
     "worker_settings": cmd_worker_settings,
     "plan_check": cmd_plan_check,
     "pipeline_init": cmd_pipeline_init,

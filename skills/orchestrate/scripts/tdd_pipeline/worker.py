@@ -7,10 +7,179 @@ orchestration loop, so they can be tested on their own.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
+import subprocess
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 WORKER_SETTINGS_REL = ".pipeline/worker-settings.json"
 WORKER_ENV_FLAG = "TDD_PIPELINE_WORKER"
+
+# What a throttled or overloaded API looks like in `claude -p` output. These
+# never count as a failed attempt: the worker didn't get to try.
+RATE_LIMIT_RE = re.compile(
+    r"rate[ _-]?limit|\b429\b|overloaded|\b529\b|usage limit|too many requests|quota|limit reached|try again later",
+    re.I,
+)
+
+
+@dataclass
+class Turn:
+    """One worker invocation and what came back."""
+
+    rc: int = 0
+    is_error: bool = False
+    rate_limited: bool = False
+    timed_out: bool = False
+    session_id: str = ""
+    result: str = ""
+    stderr: str = ""
+    raw: str = ""
+    tokens: dict = field(default_factory=lambda: {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "cost_usd": 0.0})
+    duration_s: float = 0.0
+
+    def line(self, key: str) -> str:
+        """Last `KEY: value` line of the worker's final message."""
+        found = ""
+        for ln in self.result.splitlines():
+            m = re.match(rf"^\s*\**{key}\**\s*:\s*(.+)$", ln, re.I)
+            if m:
+                found = m.group(1).strip()
+        return found
+
+
+def parse_output(stdout: str, stderr: str, rc: int) -> Turn:
+    """Read `claude -p --output-format json` output (one JSON object)."""
+    t = Turn(rc=rc, stderr=stderr, raw=stdout)
+    data = None
+    for chunk in (stdout.strip(), stdout.strip().splitlines()[-1] if stdout.strip() else ""):
+        try:
+            data = json.loads(chunk)
+            break
+        except ValueError:
+            continue
+    if isinstance(data, list):  # stream-style array: take the result event
+        data = next((e for e in reversed(data) if isinstance(e, dict) and e.get("type") == "result"), None)
+    if not isinstance(data, dict):
+        t.is_error = True
+        t.result = stdout.strip()[-2000:]
+    else:
+        t.is_error = bool(data.get("is_error")) or data.get("subtype") not in (None, "success")
+        t.result = str(data.get("result") or "")
+        t.session_id = str(data.get("session_id") or "")
+        usage = data.get("usage") or {}
+        t.tokens = {
+            "input": int(usage.get("input_tokens") or 0),
+            "output": int(usage.get("output_tokens") or 0),
+            "cache_read": int(usage.get("cache_read_input_tokens") or 0),
+            "cache_creation": int(usage.get("cache_creation_input_tokens") or 0),
+            "cost_usd": float(data.get("total_cost_usd") or 0.0),
+        }
+        status = data.get("api_error_status")
+        if status in (429, 529, "429", "529"):
+            t.rate_limited = True
+    if rc != 0:
+        t.is_error = True
+    if t.is_error and not t.rate_limited:
+        t.rate_limited = bool(RATE_LIMIT_RE.search(t.result + "\n" + stderr))
+    return t
+
+
+def build_command(cfg, *, model: str, session: str, settings_path: Path, test_prefix: str, add_dirs: list[Path]) -> list[str]:
+    if cfg["worker_cmd"] is not None:
+        wc = cfg["worker_cmd"]
+        return list(wc) if isinstance(wc, list) else shlex.split(wc)
+    tools = list(cfg["worker_allowed_tools"])
+    if test_prefix:
+        tools.append(f"Bash({test_prefix} *)")
+    cmd = [
+        "claude", "-p",
+        "--model", model,
+        "--output-format", "json",
+        "--settings", str(settings_path),
+        "--permission-mode", "acceptEdits",
+        "--allowedTools", *tools,
+    ]
+    for d in add_dirs:
+        cmd += ["--add-dir", str(d)]
+    if session:
+        cmd += ["--resume", session]
+    return cmd
+
+
+def run_turn(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: int) -> Turn:
+    full_env = dict(os.environ)
+    full_env.update(env)
+    full_env[WORKER_ENV_FLAG] = "1"
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd, input=prompt.encode(), cwd=cwd, env=full_env, capture_output=True, timeout=timeout or None
+        )
+    except subprocess.TimeoutExpired as e:
+        t = Turn(rc=124, is_error=True, timed_out=True, stderr=(e.stderr or b"").decode(errors="replace"))
+        t.result = f"worker timed out after {timeout}s"
+        t.duration_s = time.monotonic() - start
+        return t
+    except FileNotFoundError as e:
+        return Turn(rc=127, is_error=True, result=f"worker command not found: {e}")
+    t = parse_output(proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace"), proc.returncode)
+    t.duration_s = time.monotonic() - start
+    return t
+
+
+def task_brief(task, plan, files_note: str = "") -> str:
+    return (
+        f"You are implementing one task of a larger plan, in a git worktree that is yours alone (the current directory).\n\n"
+        f"Task {task.id}: {task.desc}\n\n"
+        f"Spec: {plan.spec}\nPlan: {plan.plan} (your task is the section for Task {task.id}; read its Interfaces block)\n"
+        f"Files you may change: {', '.join(task.files)}{files_note}\n"
+        f"Tests that decide when you are done: {', '.join(task.tests)}\n\n"
+        "How this works: after your turn a script runs those tests; when they pass, your branch is checked and merged. "
+        "The tests are locked — edits to them, to test config or to dependency files are blocked, and a branch that "
+        "changes them is rejected. Changes outside your files are rejected too. The environment is already set up; "
+        "do not install packages. Write the real implementation the spec describes: hardcoded expected values, "
+        "special cases for test inputs, or swallowed exceptions are looked for in review and the branch is thrown out.\n"
+    )
+
+
+ENDING = (
+    "\nEnd your reply with one line `TRIED: <what you changed and why, under 30 words>`. If you are convinced a test "
+    "contradicts the spec, add `TEST-DOUBT: <test name> — <why>` instead of working around it.\n"
+)
+
+
+def first_prompt(task, plan, tail: str, digest: list[str]) -> str:
+    p = task_brief(task, plan)
+    if digest:
+        p += "\nAn earlier session already tried this task; its tests still failed after each attempt:\n"
+        p += "".join(f"- {d}\n" for d in digest)
+        p += "Don't repeat those approaches without a reason.\n"
+    p += f"\nCurrent output of the task's tests:\n```\n{tail}\n```\n" + ENDING
+    return p
+
+
+def resume_prompt(tail: str) -> str:
+    return f"The tests still fail. Latest output:\n```\n{tail}\n```\nContinue.\n" + ENDING
+
+
+def escalation_prompt(task, plan, tail: str, digest: list[str], log_dir: Path) -> str:
+    p = task_brief(task, plan)
+    p += (
+        f"\nA cheaper model tried this task {len(digest)} times and its tests still fail. The log of every attempt "
+        f"(prompt, worker output, test output) is in {log_dir}. Read them before changing anything, and work out "
+        "whether the failure is in the implementation or in a test that contradicts the spec.\n"
+        "Their summaries:\n" + "".join(f"- {d}\n" for d in digest)
+    )
+    p += f"\nCurrent output of the task's tests:\n```\n{tail}\n```\n"
+    p += ENDING + (
+        "Also end with one line `HYPOTHESIS: code — <why>` or `HYPOTHESIS: test — <which test, why>` saying where "
+        "you think the problem lies if the tests still fail after your change.\n"
+    )
+    return p
 
 
 def _enabled_plugins(path: Path) -> list[str]:

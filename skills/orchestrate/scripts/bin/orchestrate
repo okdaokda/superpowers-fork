@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Run the locked plan's waves: workers in worktrees until a script sees their
+# tests pass, then merges one by one behind check_lock, a scope check and the
+# regression tests. Writes .pipeline/report.json and .pipeline/logs/<id>/.
+# Exit 0 all merged, 1 stopped (problem tasks or lock moved), 2 preflight
+# failed, 3 paused by rate limits (rerun to resume).
+#
+# Usage: orchestrate
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" orchestrate "$@"

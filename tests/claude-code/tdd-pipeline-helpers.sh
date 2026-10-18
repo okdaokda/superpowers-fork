@@ -138,3 +138,101 @@ def evaluate(expr: str) -> float:
 PY
 }
 
+
+# add_cli_task REPO: wave 2 task 4 — calc/cli.py on top of parse.evaluate
+add_cli_task() {
+    (
+        cd "$1" || exit 1
+        cat >calc/cli.py <<'PY'
+def main(argv: list[str]) -> int:
+    raise NotImplementedError
+PY
+        cat >tests/test_cli.py <<'PY'
+from calc.cli import main
+
+
+def test_prints_result(capsys):
+    assert main(["2 + 3*4"]) == 0
+    assert capsys.readouterr().out.strip() == "14"
+
+
+def test_requires_expression():
+    assert main([]) == 2
+PY
+        python3 - <<'PY'
+import json
+p = json.load(open("plan.json"))
+p["tasks"].append({"id": "4", "wave": 2, "desc": "cli main", "files": ["calc/cli.py"], "tests": ["tests/test_cli.py"]})
+open("plan.json", "w").write(json.dumps(p, indent=1))
+PY
+    )
+}
+
+# set_cfg REPO KEY VALUE...: replace top-level `KEY:` lines in pipeline.yaml
+set_cfg() {
+    local repo="$1"
+    shift
+    python3 - "$repo/pipeline.yaml" "$@" <<'PY'
+import re, sys
+path, pairs = sys.argv[1], sys.argv[2:]
+text = open(path).read()
+for i in range(0, len(pairs), 2):
+    key, val = pairs[i], pairs[i + 1]
+    new, n = re.subn(rf"(?m)^{re.escape(key)}:.*$", f"{key}: {val}", text)
+    if n != 1:
+        sys.exit(f"set_cfg: {key} not found once in pipeline.yaml")
+    text = new
+open(path, "w").write(text)
+PY
+}
+
+# write_scenario FILE JSON: fake-worker scenario; the strings "@OPS", "@PARSE"
+# and "@CLI" stand for the real implementations of those modules.
+write_scenario() {
+    python3 - "$1" "$2" <<'PY'
+import json, sys
+OPS = """from calc.errors import CalcError
+
+
+def add(a: float, b: float) -> float:
+    return a + b
+
+
+def div(a: float, b: float) -> float:
+    if b == 0:
+        raise CalcError("division by zero")
+    return a / b
+"""
+PARSE = """import ast
+import operator
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+
+def evaluate(expr: str) -> float:
+    def ev(node):
+        if isinstance(node, ast.BinOp):
+            return _OPS[type(node.op)](ev(node.left), ev(node.right))
+        return node.value
+
+    return ev(ast.parse(expr, mode="eval").body)
+"""
+CLI = """from calc.parse import evaluate
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        return 2
+    print(evaluate(argv[0]))
+    return 0
+"""
+subst = {"@OPS": OPS, "@PARSE": PARSE, "@CLI": CLI}
+def fix(v):
+    if isinstance(v, dict):
+        return {k: fix(x) for k, x in v.items()}
+    if isinstance(v, str):
+        return subst.get(v, v)
+    return v
+open(sys.argv[1], "w").write(json.dumps(fix(json.loads(sys.argv[2])), indent=1))
+PY
+}

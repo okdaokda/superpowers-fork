@@ -1,0 +1,114 @@
+"""Fake `claude -p` for orchestrator tests: behaves as a scenario file says.
+
+Usage (as pipeline.yaml worker_cmd): python3 tdd-fake-worker.py SCENARIO.json
+
+The orchestrator runs it in the task's worktree with the prompt on stdin and
+TDD_TASK_ID / TDD_ITERATION / TDD_MODEL / TDD_SESSION / TDD_ESCALATION /
+TDD_PORT in the environment. It prints a result object shaped like
+`claude -p --output-format json`.
+
+Scenario, per task id (all keys optional):
+  "solve_at": N            write `files` on the N-th counted call (default 1)
+  "files": {path: text}    the "implementation"
+  "requires": {path: s}    only solve if <path> in the worktree contains s
+  "never": true            never solve
+  "extra": {path: text}    also write these (tampering, out-of-scope edits)
+  "rate_limited_calls": K  first K calls answer with a rate-limit error
+  "kill_parent_at": N      on counted call N, SIGTERM the orchestrator, then exit
+  "move_tag": true         on the first call, move tests-locked to main~1
+  "hypothesis": "..."      HYPOTHESIS line on escalation calls
+
+Every call appends a JSON line to calls.log next to the scenario file.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    scenario_path = Path(sys.argv[1])
+    scenario = json.loads(scenario_path.read_text())
+    log_path = scenario_path.with_name("calls.log")
+    tid = os.environ["TDD_TASK_ID"]
+    spec = scenario.get(tid, {})
+    prompt = sys.stdin.read()
+
+    calls = []
+    if log_path.exists():
+        calls = [json.loads(l) for l in log_path.read_text().splitlines() if l.strip()]
+    mine = [c for c in calls if c["task"] == tid]
+    rate_limited_so_far = sum(1 for c in mine if c["kind"] == "rate_limited")
+    counted = sum(1 for c in mine if c["kind"] != "rate_limited") + 1
+
+    entry = {
+        "task": tid,
+        "iteration": os.environ.get("TDD_ITERATION"),
+        "model": os.environ.get("TDD_MODEL"),
+        "session": os.environ.get("TDD_SESSION", ""),
+        "escalation": os.environ.get("TDD_ESCALATION"),
+        "port": os.environ.get("TDD_PORT"),
+        "db": os.environ.get("DATABASE_URL", ""),
+        "worker_flag": os.environ.get("TDD_PIPELINE_WORKER"),
+        "cwd": os.getcwd(),
+        "digest_in_prompt": "An earlier session already tried" in prompt,
+        "logs_in_prompt": "The log of every attempt" in prompt,
+    }
+
+    def emit(result, is_error=False, kind="ok"):
+        entry["kind"] = kind
+        with log_path.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        print(json.dumps({
+            "type": "result",
+            "subtype": "success" if not is_error else "error_during_execution",
+            "is_error": is_error,
+            "result": result,
+            "session_id": f"fake-{tid}-{counted}",
+            "usage": {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 50},
+            "total_cost_usd": 0.01,
+        }))
+
+    if rate_limited_so_far < spec.get("rate_limited_calls", 0):
+        emit("API Error: 429 rate limit exceeded, please try again later", is_error=True, kind="rate_limited")
+        return
+
+    if spec.get("move_tag") and counted == 1:
+        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        root = str(Path(common).parent)
+        subprocess.run(["git", "-C", root, "tag", "-f", "tests-locked", "main~1"], capture_output=True, check=True)
+
+    if spec.get("kill_parent_at") == counted:
+        entry["kind"] = "killed_parent"
+        with log_path.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        os.kill(os.getppid(), signal.SIGTERM)
+        return
+
+    for path, text in (spec.get("extra") or {}).items():
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(text)
+
+    solved = False
+    deps_ok = all(s in Path(p).read_text() for p, s in (spec.get("requires") or {}).items() if Path(p).exists()) and all(
+        Path(p).exists() for p in (spec.get("requires") or {})
+    )
+    entry["deps_ok"] = deps_ok
+    if not spec.get("never") and counted >= spec.get("solve_at", 1) and deps_ok:
+        for path, text in (spec.get("files") or {}).items():
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(text)
+        solved = True
+
+    lines = [f"TRIED: call {counted}, {'wrote the implementation' if solved else 'no change'}"]
+    if os.environ.get("TDD_ESCALATION") == "1" and spec.get("hypothesis"):
+        lines.append(f"HYPOTHESIS: {spec['hypothesis']}")
+    emit("Worked on it.\n" + "\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()

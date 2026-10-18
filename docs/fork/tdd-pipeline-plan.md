@@ -272,7 +272,16 @@ Python 3.11+, stdlib + PyYAML. Обёртки на bash в стиле Superpower
   в worktree не может изменить тест, `pyproject.toml` и создать новый тест; без флага воркера
   та же правка проходит; у воркера нет установленных плагинов и бутстрапа Superpowers;
   `git tag -d tests-locked` отклоняется deny-правилом даже при разрешённом `Bash(git tag *)`.
-  Хеш — в записи этапа 5.
-- [ ] Этап 5. Скилл orchestrate + оркестратор
+  — `5dc85dd`.
+- [x] **Этап 5. Скилл orchestrate + оркестратор** — `orchestrator.py`, `report.py`, `worker.py`
+  (промпты, `claude -p` через stdin, разбор JSON, rate limit), `skills/orchestrate/SKILL.md`.
+  Тег `tests-locked` пиннится на старте и сверяется перед каждой волной и каждым мержем
+  (сдвиг → `aborted`). Сверх плана: preflight сверяет sha256 PLAN.json с локом — иначе
+  расширение `files` в плане после лока молча ослабило бы проверку scope. Ход воркера
+  коммитит сам оркестратор (`git add -A`), так check_lock и scope видят всё. Fake-воркер
+  `tests/claude-code/tdd-fake-worker.py` по сценарию: 2 волны, stuck → волна 2 не стартует,
+  tampered / out_of_scope / regression с откатом / rate limit с паузой и resume / kill и
+  повторный запуск / сдвиг тега / ротация сессий / порты и DATABASE_URL. 151 проверка.
+  Хеш — в записи этапа 6.
 - [ ] Этап 6. Финал: final_verify, ревью хаков, README
 - [ ] Проверка: тесты скриптов полностью + демо-калькулятор

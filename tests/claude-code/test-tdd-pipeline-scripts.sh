@@ -551,6 +551,280 @@ test_final_verify() {
     cd "$REPO_ROOT"
 }
 
+# ---------------------------------------------------------------- orchestrate
+
+FAKE_WORKER="$SCRIPT_DIR/tdd-fake-worker.py"
+
+# pipeline_repo NAME [KEY VALUE...]: locked calc project with waves 1 and 2,
+# the fake worker wired in, fast limits, plus any extra config overrides.
+# The scenario lives at $TEST_ROOT/NAME.scn/scenario.json.
+pipeline_repo() {
+    local name="$1"
+    shift
+    local repo scn="$TEST_ROOT/$name.scn"
+    mkdir -p "$scn"
+    echo '{}' >"$scn/scenario.json"
+    repo="$(make_calc "$name")"
+    add_cli_task "$repo"
+    set_cfg "$repo" worker_cmd "[\"python3\", \"$FAKE_WORKER\", \"$scn/scenario.json\"]" \
+        max_iterations 2 escalation_iterations 1 rate_limit_backoff "[1]" rate_limit_max_wait 5 "$@"
+    if [[ -n "${PIPELINE_REPO_SETUP:-}" ]]; then (cd "$repo" && eval "$PIPELINE_REPO_SETUP"); fi
+    (cd "$repo" && "$BIN/lock_tests" plan.json >/dev/null) || {
+        echo "pipeline_repo: lock failed" >&2
+        (cd "$repo" && "$BIN/lock_tests" plan.json) >&2
+    }
+    echo "$repo"
+}
+
+# rcheck NAME REPO PYEXPR: assert PYEXPR over r (report.json), calls (fake
+# worker calls), mine(id) (calls of one task) and git(*args).
+rcheck() {
+    local name="$1" repo="$2" expr="$3"
+    local scn
+    scn="$TEST_ROOT/$(basename "$repo").scn"
+    if (cd "$repo" && python3 - "$scn/calls.log" "$expr" <<'PY'); then
+import json, os, subprocess, sys
+log, expr = sys.argv[1], sys.argv[2]
+r = json.load(open(".pipeline/report.json"))
+calls = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
+def mine(tid, kind=None):
+    return [c for c in calls if c["task"] == tid and (kind is None or c["kind"] == kind)]
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout
+def st(tid):
+    return r["tasks"][tid]["status"]
+ok = eval(expr)
+if not ok:
+    print("statuses:", {k: v["status"] for k, v in r["tasks"].items()}, "| calls:", [(c["task"], c["kind"]) for c in calls])
+sys.exit(0 if ok else 1)
+PY
+        pass "$name"
+    else
+        fail "$name"
+    fi
+}
+
+test_orchestrate_happy() {
+    echo "--- orchestrate: two worker waves, happy path ---"
+    local repo
+    repo="$(pipeline_repo orch-ok env '{DATABASE_URL: "sqlite:///db-{id}.sqlite3"}')"
+    write_scenario "$TEST_ROOT/orch-ok.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"solve_at": 2, "files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}, "requires": {"calc/parse.py": "def ev("}}
+    }'
+    cd "$repo"
+    expect_rc "orchestrate merges every task and exits 0" 0 "all waves merged" "$BIN/orchestrate"
+    rcheck "all three worker tasks merged, report done" "$repo" 'all(st(t) == "merged" for t in "234") and r["status"] == "done"'
+    rcheck "iterations counted per task (2: one, 3: two)" "$repo" 'r["tasks"]["2"]["iterations"] == 1 and r["tasks"]["3"]["iterations"] == 2'
+    rcheck "wave 2 worker saw wave 1's merged code" "$repo" 'mine("4") and all(c["deps_ok"] for c in mine("4"))'
+    rcheck "every worker ran with TDD_PIPELINE_WORKER=1" "$repo" 'calls and all(c["worker_flag"] == "1" for c in calls)'
+    rcheck "parallel tasks get distinct ports and DATABASE_URL" "$repo" \
+        'mine("2")[0]["port"] != mine("3")[0]["port"] and mine("2")[0]["db"] == "sqlite:///db-2.sqlite3" and mine("3")[0]["db"] == "sqlite:///db-3.sqlite3"'
+    rcheck "merges are --no-ff merge commits, one per task" "$repo" 'git("log", "--merges", "--format=%s").count("Merge task") == 3'
+    rcheck "no task worktrees or branches left" "$repo" 'git("worktree", "list").count("\n") == 1 and "task/" not in git("branch")'
+    rcheck "regression run after a wave 1 merge excludes wave 2 tests" "$repo" \
+        '"test_cli.py" not in open(".pipeline/logs/2/merge-tests.log").readline() and "test_ops.py" in open(".pipeline/logs/2/merge-tests.log").readline()'
+    rcheck "tokens and cost summed from worker output" "$repo" 'r["totals"]["input"] == 400 and abs(r["totals"]["cost_usd"] - 0.04) < 1e-9 and r["tasks"]["3"]["tokens"]["cache_read"] == 2000'
+    rcheck "per-iteration logs written" "$repo" 'all(os.path.exists(f".pipeline/logs/3/{f}") for f in ["iter-00.tests.log", "iter-01.prompt.md", "iter-01.worker.json", "iter-02.tests.log"])'
+    rcheck "lock commit pinned in the report" "$repo" 'r["lock_commit"] == git("rev-parse", "tests-locked^{commit}").strip()'
+    expect_rc "final_verify passes after the run" 0 "final_verify: ok" "$BIN/final_verify"
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_stuck() {
+    echo "--- orchestrate: stuck in wave 1 stops wave 2 ---"
+    local repo
+    repo="$(pipeline_repo orch-stuck)"
+    write_scenario "$TEST_ROOT/orch-stuck.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"never": true, "hypothesis": "test — test_precedence"},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    expect_rc "orchestrate stops with exit 1" 1 "stopped: wave 1 has problem tasks: 3 \(stuck\)" "$BIN/orchestrate"
+    rcheck "the rest of the wave still merged; wave 2 not started" "$repo" 'st("2") == "merged" and st("3") == "stuck" and st("4") == "not_started"'
+    rcheck "stuck task: max_iterations on the worker model, then escalation with the logs" "$repo" \
+        '[c["model"] for c in mine("3")] == ["sonnet", "sonnet", "opus"] and mine("3")[-1]["logs_in_prompt"] and r["tasks"]["3"]["escalated"]'
+    rcheck "the escalation's hypothesis is in the report" "$repo" 'r["tasks"]["3"]["hypothesis"] == "test — test_precedence"'
+    rcheck "no worker ran for wave 2, no worktree or branch for it" "$repo" \
+        'not mine("4") and not os.path.exists(".worktrees/task-4") and "task/4" not in git("branch")'
+    rcheck "the stuck task's worktree is kept for inspection" "$repo" 'os.path.isdir(".worktrees/task-3")'
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_rejects() {
+    echo "--- orchestrate: tampered and out-of-scope branches ---"
+    local repo
+    repo="$(pipeline_repo orch-reject)"
+    write_scenario "$TEST_ROOT/orch-reject.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}, "extra": {"tests/test_ops.py": "def test_nothing():\n    pass\n"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "extra": {"calc/__init__.py": "X = 1\n", "notes/todo.md": "x\n"}}
+    }'
+    cd "$repo"
+    local before
+    before="$(git rev-parse main)"
+    expect_rc "orchestrate stops" 1 "stopped" "$BIN/orchestrate"
+    rcheck "a branch that changed a test is tampered" "$repo" 'st("2") == "tampered" and "tests/test_ops.py" in r["tasks"]["2"]["detail"]'
+    rcheck "a branch that left its files is out_of_scope, shared file named" "$repo" \
+        'st("3") == "out_of_scope" and "calc/__init__.py (shared file" in r["tasks"]["3"]["detail"] and "notes/todo.md (not in the task" in r["tasks"]["3"]["detail"]'
+    if [[ "$(git rev-parse main)" == "$before" ]]; then pass "nothing was merged into main"; else fail "nothing was merged into main"; fi
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_regression() {
+    echo "--- orchestrate: regression after merge is rolled back ---"
+    local repo
+    # An existing test outside the plan: importing calc.ops must print nothing.
+    cat >"$TEST_ROOT/test_legacy.py" <<'PY'
+import importlib
+
+import calc.ops
+
+
+def test_import_is_silent(capsys):
+    importlib.reload(calc.ops)
+    assert capsys.readouterr().out == ""
+PY
+    repo="$(PIPELINE_REPO_SETUP="cp '$TEST_ROOT/test_legacy.py' tests/test_legacy.py" pipeline_repo orch-regr)"
+    write_scenario "$TEST_ROOT/orch-regr.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "print(\"debug\")\nfrom calc.errors import CalcError\n\n\ndef add(a, b):\n    return a + b\n\n\ndef div(a, b):\n    if b == 0:\n        raise CalcError(\"x\")\n    return a / b\n"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}}
+    }'
+    cd "$repo"
+    expect_rc "orchestrate stops on the regression" 1 "2 \(regression\)" "$BIN/orchestrate"
+    rcheck "own tests green but existing tests broke: regression, merge rolled back" "$repo" \
+        'st("2") == "regression" and "Merge task 2" not in git("log", "--format=%s", "main")'
+    rcheck "the next task of the wave still merged on top of the rollback" "$repo" 'st("3") == "merged" and "Merge task 3" in git("log", "--format=%s", "main")'
+    rcheck "main is clean after the rollback" "$repo" 'git("status", "--porcelain") == ""'
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_rate_limit() {
+    echo "--- orchestrate: rate limits wait, then pause and resume ---"
+    local repo
+    repo="$(pipeline_repo orch-rl)"
+    write_scenario "$TEST_ROOT/orch-rl.scn/scenario.json" '{
+      "2": {"rate_limited_calls": 2, "files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    expect_rc "rate-limited turns are retried and the run completes" 0 "all waves merged" "$BIN/orchestrate"
+    rcheck "rate-limited calls are not counted as attempts" "$repo" \
+        'len(mine("2", "rate_limited")) == 2 and r["tasks"]["2"]["iterations"] == 1 and st("2") == "merged"'
+    rcheck "the waits are logged" "$repo" 'len(open(".pipeline/logs/2/rate-limit.log").readlines()) == 2'
+
+    local r2
+    r2="$(pipeline_repo orch-pause rate_limit_max_wait 2)"
+    write_scenario "$TEST_ROOT/orch-pause.scn/scenario.json" '{
+      "2": {"rate_limited_calls": 99, "files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$r2"
+    expect_rc "past rate_limit_max_wait the run pauses with exit 3" 3 "paused" "$BIN/orchestrate"
+    rcheck "paused task, its wave sibling merged, wave 2 not started" "$r2" 'st("2") == "paused" and st("3") == "merged" and st("4") == "not_started" and r["status"] == "paused"'
+    local n3
+    n3="$(grep -c '"task": "3"' "$TEST_ROOT/orch-pause.scn/calls.log")"
+    write_scenario "$TEST_ROOT/orch-pause.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    expect_rc "rerun after the pause resumes and finishes" 0 "resuming the previous run" "$BIN/orchestrate"
+    if [[ "$(grep -c '"task": "3"' "$TEST_ROOT/orch-pause.scn/calls.log")" == "$n3" ]]; then
+        pass "the merged task was not run again"
+    else
+        fail "the merged task was not run again"
+    fi
+    rcheck "everything merged after resume" "$r2" 'all(st(t) == "merged" for t in "234")'
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_resume_after_kill() {
+    echo "--- orchestrate: killed mid-run, rerun skips merged tasks ---"
+    local repo
+    repo="$(pipeline_repo orch-kill)"
+    write_scenario "$TEST_ROOT/orch-kill.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}},
+      "4": {"kill_parent_at": 1, "files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    local rc=0
+    "$BIN/orchestrate" >/dev/null 2>&1 || rc=$?
+    if [[ "$rc" -ne 0 ]]; then pass "the orchestrator died mid wave 2 (exit $rc)"; else fail "the orchestrator died mid wave 2"; fi
+    rcheck "on disk: wave 1 merged, task 4 interrupted" "$repo" 'st("2") == "merged" and st("3") == "merged" and st("4") == "running"'
+    local before
+    before="$(grep -c '"task": "[23]"' "$TEST_ROOT/orch-kill.scn/calls.log")"
+    write_scenario "$TEST_ROOT/orch-kill.scn/scenario.json" '{"4": {"files": {"calc/cli.py": "@CLI"}}}'
+    expect_rc "rerun finishes the run" 0 "all waves merged" "$BIN/orchestrate"
+    if [[ "$(grep -c '"task": "[23]"' "$TEST_ROOT/orch-kill.scn/calls.log")" == "$before" ]]; then
+        pass "merged tasks 2 and 3 were not run again"
+    else
+        fail "merged tasks 2 and 3 were not run again"
+    fi
+    rcheck "task 4 merged in the rerun, reusing its worktree" "$repo" 'st("4") == "merged" and len(set(c["cwd"] for c in mine("4"))) == 1'
+    expect_rc "final_verify passes" 0 "final_verify: ok" "$BIN/final_verify"
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_lock_moved() {
+    echo "--- orchestrate: lock tag moved mid-run ---"
+    local repo
+    repo="$(pipeline_repo orch-tag)"
+    write_scenario "$TEST_ROOT/orch-tag.scn/scenario.json" '{
+      "2": {"move_tag": true, "files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}}
+    }'
+    cd "$repo"
+    local before
+    before="$(git rev-parse main)"
+    expect_rc "a moved tests-locked aborts the run" 1 "tests-locked moved during the run \(before merging task 2\)" "$BIN/orchestrate"
+    rcheck "report says aborted, nothing merged" "$repo" 'r["status"] == "aborted" and "Merge task" not in git("log", "--format=%s", "main")'
+    if [[ "$(git rev-parse main)" == "$before" ]]; then pass "main untouched"; else fail "main untouched"; fi
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_sessions() {
+    echo "--- orchestrate: session resume and rotation ---"
+    local repo
+    repo="$(pipeline_repo orch-sess max_iterations 4 fresh_session_every 2)"
+    write_scenario "$TEST_ROOT/orch-sess.scn/scenario.json" '{
+      "2": {"solve_at": 4, "files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    expect_rc "run completes" 0 "all waves merged" "$BIN/orchestrate"
+    rcheck "resume for fresh_session_every turns, then a fresh session" "$repo" \
+        '[c["session"] for c in mine("2")] == ["", "fake-2-1", "", "fake-2-3"]'
+    rcheck "the fresh session's prompt carries the digest of earlier attempts" "$repo" \
+        '[c["digest_in_prompt"] for c in mine("2")] == [False, False, True, False]'
+    cd "$REPO_ROOT"
+}
+
+test_orchestrate_preflight() {
+    echo "--- orchestrate: preflight ---"
+    local repo
+    repo="$(pipeline_repo orch-pre)"
+    cd "$repo"
+    echo x >stray.txt
+    expect_rc "dirty main checkout is refused" 2 "uncommitted changes" "$BIN/orchestrate"
+    rm stray.txt
+    git worktree add -q ../elsewhere -b other
+    expect_rc "a foreign worktree is refused" 2 "isn't one of this plan's tasks" "$BIN/orchestrate"
+    git worktree remove ../elsewhere
+    git checkout -q -b side
+    expect_rc "running off the main branch is refused" 2 "run from 'main'" "$BIN/orchestrate"
+    git checkout -q main
+    python3 -c 'import json; p=json.load(open("plan.json")); p["tasks"][1]["files"].append("docs/extra/"); open("plan.json","w").write(json.dumps(p))'
+    git commit -q -am "widen task 2"
+    expect_rc "a plan edited after the lock is refused" 2 "differs from the plan that was locked" "$BIN/orchestrate"
+    cd "$REPO_ROOT"
+}
+
 main() {
     echo "=== Test: tdd-pipeline scripts ==="
     TEST_ROOT="$(mktemp -d)"
@@ -563,6 +837,15 @@ main() {
     test_verify_red
     test_lock
     test_final_verify
+    test_orchestrate_preflight
+    test_orchestrate_happy
+    test_orchestrate_stuck
+    test_orchestrate_rejects
+    test_orchestrate_regression
+    test_orchestrate_rate_limit
+    test_orchestrate_resume_after_kill
+    test_orchestrate_lock_moved
+    test_orchestrate_sessions
 
     echo
     if [[ "$FAILURES" -eq 0 ]]; then
