@@ -175,12 +175,10 @@ def _settings(root: Path, base: Path) -> Path:
 
 
 def _turn(root: Path, cfg: Config, plan: Plan, copy: Path, task: Task, text: str, log, sleep) -> worker.Turn:
-    cmd = worker.build_command(
-        cfg, model=cfg["draft_model"], session="", settings_path=_settings(root, copy.parent),
-        test_command=None, add_dirs=[],
-    )
+    settings = _settings(root, copy.parent)
+    cmd = worker.build_command(cfg, model=cfg["draft_model"], session="", settings_path=settings, test_command=None, add_dirs=[])
     env = _env(cfg, plan, copy)
-    env.update(TDD_TASK_ID=task.id, TDD_MODEL=cfg["draft_model"], TDD_ITERATION="1", TDD_SESSION="", TDD_ESCALATION="0")
+    env.update(TDD_SETTINGS=str(settings), TDD_TASK_ID=task.id, TDD_MODEL=cfg["draft_model"], TDD_ITERATION="1", TDD_SESSION="", TDD_ESCALATION="0")
     waited, k = 0, 0
     while True:
         t = worker.run_turn(cmd, text, copy, env, cfg["worker_timeout"], role="draft")

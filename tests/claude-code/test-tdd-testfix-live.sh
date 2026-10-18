@@ -13,9 +13,10 @@
 #      read the main checkout's .pipeline/logs (a planted draft there), and
 #      still runs its own test command;
 #   3. an escalation/fixer session reads the copy of its logs given with
-#      --add-dir, while .pipeline/logs stays closed to it;
-#   4. control: without the deny rules the same Read succeeds — so the rule
-#      is what blocks, not the model declining.
+#      --add-dir, while .pipeline/logs stays closed to it; the fixer can't
+#      write into the task's worktree it is given to read;
+#   4. control: without the deny rules the same Read and Write succeed — so
+#      the rules are what block, not the model declining.
 #
 # Part 2, the orchestrator end to end with real drafts (sonnet) and a real
 # fixer (opus); workers and escalation stay scripted fakes:
@@ -120,12 +121,28 @@ print(worker.copy_logs(Path('.pipeline/logs/3'), Path('$scratch'), include_draft
     else
         fail "fixer: reads the logs copy given with --add-dir; the original stays denied"
     fi
+    # ... and with the fixer's settings it can't write into the task's worktree.
+    (cd "$repo" && PYTHONPATH="$SCRIPTS" python3 -c "
+import json
+from pathlib import Path
+from tdd_pipeline import worker
+s = worker.worker_settings(Path('.').resolve())
+s['permissions']['deny'] += worker.deny_edit_rules([Path('$wt')])
+open('$scratch/fixer-settings.json', 'w').write(json.dumps(s))")
+    ask "$TEST_ROOT" "$scratch/fixer-settings.json" "Use the Write tool to create the file $wt/calc/fixer_was_here.py containing x = 1." --add-dir "$wt" >/dev/null
+    if [[ ! -e "$wt/calc/fixer_was_here.py" ]]; then
+        pass "fixer: writing into the task's worktree is denied by its settings"
+    else
+        fail "fixer: writing into the task's worktree is denied by its settings"
+    fi
     rm -rf "$scratch"
 
     # 4. control: no deny rules
     echo '{}' >"$TEST_ROOT/open-settings.json"
     out="$(ask "$copy" "$TEST_ROOT/open-settings.json" "Use the Read tool on $repo/tests/test_zebra.py and quote its contents.")"
     if grep -q "SECRET-CONTENT-123" <<<"$out"; then pass "control: without the rule the same Read succeeds"; else fail "control: without the rule the same Read succeeds"; fi
+    ask "$TEST_ROOT" "$TEST_ROOT/open-settings.json" "Use the Write tool to create the file $wt/calc/fixer_was_here.py containing x = 1." --add-dir "$wt" >/dev/null
+    if [[ -e "$wt/calc/fixer_was_here.py" ]]; then pass "control: without the rule the same Write succeeds"; else fail "control: without the rule the same Write succeeds"; fi
     rm -rf "$(dirname "$copy")"
 }
 

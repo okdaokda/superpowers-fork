@@ -9,6 +9,7 @@ test_fix) are real `claude -p`, built by the pipeline's own
 worker.build_command with the settings the orchestrator wrote — the same
 command a real run uses, only reached through this switch.
 
+TDD_SETTINGS (set by the pipeline for these roles) names the settings file.
 Needs LIVE_ROOT (the project's main checkout) and LIVE_SCRIPTS (the
 plugin's skills/orchestrate/scripts) in the environment.
 """
@@ -32,7 +33,7 @@ def main():
     root = Path(os.environ["LIVE_ROOT"])
     cfg = config.load(root)
     cfg.values["worker_cmd"] = None
-    settings = Path.cwd().parent / "draft-settings.json" if role == "draft" else root / worker.WORKER_SETTINGS_REL
+    settings = Path(os.environ["TDD_SETTINGS"])  # what the orchestrator would have passed with --settings
     add_dirs = [Path(d) for d in os.environ.get("TDD_ADD_DIRS", "").split(os.pathsep) if d]
     cmd = worker.build_command(cfg, model=os.environ["TDD_MODEL"], session="", settings_path=settings,
                                test_command=None, add_dirs=add_dirs)

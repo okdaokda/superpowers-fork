@@ -255,6 +255,15 @@ def deny_read_rules(dirs: list[Path]) -> list[str]:
     return rules
 
 
+def deny_edit_rules(dirs: list[Path]) -> list[str]:
+    """Deny rules closing directories to Edit — which Claude Code applies to every file-writing tool."""
+    rules = []
+    for d in dirs:
+        a = str(Path(d).resolve()).rstrip("/")
+        rules += [f"Edit(/{a})", f"Edit(/{a}/**)"]
+    return rules
+
+
 def worker_settings(root: Path, home: Path | None = None, deny_read: list[Path] | None = None) -> dict:
     """Settings passed to every worker with --settings.
 

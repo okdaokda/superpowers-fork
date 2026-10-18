@@ -594,11 +594,19 @@ class Orchestrator:
                 draft_tail=runner.tail(d.output, self.cfg["log_tail_lines"]), earlier=st.get("test_fixes", []),
             )
             (log_dir / f"testfix-{rnd}.prompt.md").write_text(text, encoding="utf-8")
-            add = [logs, (self.wt_dir / f"task-{tid}").resolve()]
-            cmd = worker.build_command(self.cfg, model=self.cfg["test_fix_model"], session="", settings_path=self.settings_path,
+            task_wt = (self.wt_dir / f"task-{tid}").resolve()
+            add = [logs, task_wt]
+            # The worker's code is there to read, not to change: a repair of the
+            # code by the fixer would reach the task branch untested by anyone.
+            fix_settings = worker.worker_settings(self.root)
+            fix_settings["permissions"]["deny"] += worker.deny_edit_rules([task_wt])
+            settings = scratch / "fixer-settings.json"
+            settings.write_text(json.dumps(fix_settings, indent=2) + "\n", encoding="utf-8")
+            before = gitutil.git(task_wt, "status", "--porcelain", "-uall", check=False).stdout
+            cmd = worker.build_command(self.cfg, model=self.cfg["test_fix_model"], session="", settings_path=settings,
                                        test_command=None, add_dirs=add)
             env = dict(self._main_env(wt), TDD_TASK_ID=tid, TDD_MODEL=self.cfg["test_fix_model"], TDD_ITERATION=str(rnd),
-                       TDD_SESSION="", TDD_ESCALATION="0")
+                       TDD_SESSION="", TDD_ESCALATION="0", TDD_SETTINGS=str(settings))
             turn = self._turn_with_backoff(task, cmd, text, wt, env, log_dir, rnd, "test_fix", add)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -607,6 +615,10 @@ class Orchestrator:
         rep.add_tokens(tid, turn.tokens)
         (log_dir / f"testfix-{rnd}.worker.json").write_text(turn.raw or turn.result, encoding="utf-8")
         ans = testfix.parse(turn)
+        touched_worker = gitutil.git(task_wt, "status", "--porcelain", "-uall", check=False).stdout != before
+        if touched_worker:
+            gitutil.git(task_wt, "checkout", "-q", "--", ".", check=False)
+            gitutil.git(task_wt, "clean", "-fdq", check=False)
         files = testfix.changed(wt)
         diff = gitutil.git(wt, "diff", "--cached").stdout.decode(errors="replace")
         (log_dir / f"testfix-{rnd}.diff").write_text(diff, encoding="utf-8")
@@ -622,6 +634,8 @@ class Orchestrator:
             self._remove_testfix(task)
             return False
         bad = testfix.problems(ans, files, self.cfg, self.plan, self.plan_path)
+        if touched_worker:
+            bad.append("the fixer changed the worker's code in its worktree (undone) — a test fix changes tests only")
         vr = None
         if not bad:
             vr = verify_red(self.root, self.cfg, self.plan, implemented, reopened, cwd=wt, env=self._main_env(wt))

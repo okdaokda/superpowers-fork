@@ -1142,6 +1142,9 @@ test_autofix_refusals() {
     autofix_refused fix-fewer '{"files": {"tests/test_parse.py": "@PARSE_TEST_FEWER"}, "result": "@FIX_MECH"}' "the lock recorded 2"
     autofix_refused fix-nospec '{"files": {"tests/test_parse.py": "@PARSE_TEST"}, "result": "@FIX_NOSPEC"}' "expectation without a SPEC line"
     autofix_refused fix-ini '{"files": {"tests/pytest.ini": "[pytest]\n"}, "result": "@FIX_MECH"}' "steers how tests run"
+    autofix_refused fix-worker-code '{"files": {"tests/test_parse.py": "@PARSE_TEST", "../task-3/calc/parse.py": "X = 1\n"}, "result": "@FIX_OK"}' "the fixer changed the worker.s code"
+    rcheck "fix-worker-code: the fixer's edit to the worker's code is undone; its settings denied it" "$TEST_ROOT/fix-worker-code" \
+        '"X = 1" not in open(".worktrees/task-3/calc/parse.py").read() and not git("-C", ".worktrees/task-3", "status", "--porcelain")'
     autofix_refused fix-verdict-code '{"files": {}, "result": "@FIX_CODE"}' "the test fixer kept the test"
     autofix_refused fix-regression '{"files": {"tests/test_parse.py": "@PARSE_TEST", "tests/conftest.py": "@CONFTEST_BROKEN"}, "result": "@FIX_MECH"}' "fix_regression"
     rcheck "fix_regression: the broken fixture's victims are named, the fixer's worktree kept" "$TEST_ROOT/fix-regression" \
