@@ -139,6 +139,23 @@ def cmd_draft_check(args: list[str]) -> int:
     return rc
 
 
+def cmd_lock_fix_tasks(args: list[str]) -> int:
+    from . import fixtasks
+
+    if len(args) != 1:
+        _err("usage: lock_fix_tasks PLAN_JSON")
+        return 2
+    root = config_mod.repo_root()
+    cfg = config_mod.load(root)
+    try:
+        plan, rel = _load_plan(root, cfg, args[0])
+    except plan_mod.PlanError as e:
+        return _print_plan_errors("lock_fix_tasks", e)
+    rc, lines = fixtasks.lock_fix_tasks(root, cfg, plan, rel)
+    print("\n".join(lines))
+    return rc
+
+
 def cmd_check_lock(args: list[str]) -> int:
     from . import lock
 
@@ -260,6 +277,7 @@ COMMANDS = {
     "pipeline_init": cmd_pipeline_init,
     "verify_red": cmd_verify_red,
     "lock_tests": cmd_lock_tests,
+    "lock_fix_tasks": cmd_lock_fix_tasks,
     "check_lock": cmd_check_lock,
     "draft_check": cmd_draft_check,
     "final_verify": cmd_final_verify,

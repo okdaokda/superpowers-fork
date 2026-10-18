@@ -36,6 +36,15 @@ fails it would fail later anyway, after workers have spent money on it.
 Work on the main branch with a clean tree — `lock_tests` commits everything
 this skill produces and refuses to lock around unrelated changes.
 
+**Read `.pipeline/test-lessons.md` before writing a test.** It is this
+project's record of tests that turned out wrong — found on a draft before a
+lock, or repaired by the orchestrator after one — each with the rule that
+would have prevented it. The mistakes in it are the ones this project's
+stack makes easy (the first entry: reading an ORM object's attribute after
+the session expired it), so they are the ones you are most likely to repeat.
+When you find another test error, add an entry: what went wrong, and the
+general rule.
+
 **If the project has no `pipeline.yaml`,** run `pipeline_init`. It writes
 the config from a commented example, copies the guard hook that keeps
 workers away from the tests into `.pipeline/bin/`, wires it into
@@ -158,7 +167,7 @@ stand in for:
 - **No real credentials anywhere in them,** not even "test" keys: the
   fakes are committed, and a key that reaches a commit has to be revoked.
 
-## Prove Red, Then Lock
+## Prove Red, Then Passable, Then Lock
 
 ```bash
 verify_red <plan.json>
@@ -171,6 +180,42 @@ must pass. Fix the test (or the stub) the line points at and run it again
 until it exits 0. When a test is green against a stub, the test doesn't
 constrain the behavior — tighten it rather than weakening the stub.
 
+verify_red has a blind spot: a test that fails on *every* implementation.
+Reading an ORM attribute after `expire_all()`, awaiting on the wrong loop, a
+fixture that can't do what the test asks — the stub raises
+`NotImplementedError` before the test reaches the broken line, so the test
+looks properly red. It is found only by running it on real code, and there is
+none yet. `draft_check` makes some:
+
+```bash
+draft_check <plan.json>
+```
+
+It copies the project to a temp directory outside the repository — without
+the tests, without conftest files and without `.git`, so the tests can't be
+recovered from history — and has `draft_model` (Sonnet by default) write
+each unimplemented task from the spec and the plan alone, wave by wave, with
+reading anywhere in the main checkout denied. Then it runs your tests on
+those drafts. A draft that never saw a test passing it is evidence the test
+asks for what the spec asks for; exit 0 means every task's tests passed.
+
+A failing test on a draft is your call, against the spec, test by test:
+
+- **The test is wrong** — it fails whatever the code does, or expects
+  something the spec doesn't say. Fix it in the repo, and add the lesson to
+  `.pipeline/test-lessons.md`.
+- **The draft is wrong** — it misread the spec or cut a corner. Fix the
+  draft in the copy (the path is in the output) the way the spec says, never
+  by matching the test's literals: the draft only has to show an honest
+  implementation can pass, and one bent to the test shows nothing.
+
+Then `draft_check <plan.json> --rerun` (same drafts, current tests) until it
+exits 0, and `draft_check --clean` to delete the copy. `lock_tests` refuses
+without a passing check whose test hashes match what it locks, and while the
+copy exists — code written from the spec is still code a worker could copy.
+Turning the check off is `draft_check: false` in `pipeline.yaml`, a decision
+for your human partner, not a shortcut.
+
 ```bash
 lock_tests <plan.json>
 ```
@@ -181,19 +226,26 @@ It records the sha256 of every test file and protected file in
 `check_lock` compares any branch against that tag, and the orchestrator
 rejects a branch that changed, added or removed a test.
 
-If a test turns out wrong after the lock, don't work around it. Tell your
-human partner which test and why; only they can run `unlock_tests` (it
-insists on a person at a terminal), and after the fix the tests are locked
-again. Keeping that decision with a human is what makes the lock worth
-anything: a model that can unlock its own tests can always make them pass.
-Mid-plan, after some tasks merged, `verify_red` expects those tasks' tests
-to pass and the rest to stay red, so the relock works on a half-built plan;
-superpowers:orchestrate describes how the run then continues.
+If a test turns out wrong after the lock, you don't unlock it. The
+orchestrator handles it: when a task is stuck and the strong model blames a
+test, it first runs that test on a fresh independent draft, and only if the
+draft fails it too does a test fixer repair the test — under checks the
+script makes (only test files change, the test still fails on the stub,
+nobody else's tests break, no test is removed), after which the script
+relocks and the task runs again. superpowers:orchestrate describes it. What
+a model must not do is change a locked test itself: a model that can edit
+its own tests can always make them pass, which is why every such change goes
+through that machinery or through your human partner's `unlock_tests` (it
+insists on a person at a terminal). Mid-plan, after some tasks merged,
+`verify_red` expects those tasks' tests to pass and the rest to stay red, so
+a relock works on a half-built plan.
 
 ## Hand Off
 
 Report in a few lines: tests per task (the `lock_tests` summary), what wave
 0 delivered, which tasks' expected values you checked against a throwaway
-reference (and that it is deleted), and anything in the spec you could not pin with a test — those
+reference (and that it is deleted), what `draft_check` found — each test
+that failed on a draft, whether the test or the draft was wrong, the lessons
+you added — and anything in the spec you could not pin with a test — those
 are the places a worker's result needs a human look. Then use
 superpowers:orchestrate.

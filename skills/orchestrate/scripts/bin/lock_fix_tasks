@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# After the final step: relock with new fix tasks, without unlock_tests. It only
+# adds — new failing tests and plan tasks with "fix": true in one new last wave;
+# locked tests, locked tasks and conftest files can't change through it. Needs a
+# finished pipeline, a passing draft_check and verify_red, and fewer than
+# max_fix_rounds rounds so far. Exit 0 relocked, 1 refused (with reasons).
+#
+# Usage: lock_fix_tasks PLAN_JSON
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" lock_fix_tasks "$@"

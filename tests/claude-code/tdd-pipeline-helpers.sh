@@ -230,6 +230,9 @@ def main(argv: list[str]) -> int:
 # A later fix: booleans are not numbers.
 OPS_BOOL = OPS.replace("def add(a: float, b: float) -> float:\n    return a + b",
     "def add(a: float, b: float) -> float:\n    if isinstance(a, bool) or isinstance(b, bool):\n        raise CalcError(\"not a number\")\n    return a + b")
+# A second fix: strings are not numbers either.
+OPS_STRICT = OPS_BOOL.replace("if isinstance(a, bool) or isinstance(b, bool):",
+    "if isinstance(a, bool) or isinstance(b, bool) or not isinstance(a, (int, float)) or not isinstance(b, (int, float)):")
 # A later extension: ** for powers.
 PARSE2 = PARSE.replace("ast.Div: operator.truediv}", "ast.Div: operator.truediv, ast.Pow: operator.pow}")
 # The calc test of task 3 as make_calc writes it, and variants a test fixer might produce.
@@ -273,7 +276,7 @@ FIX_OK = ("VERDICT: test\nKIND: expectation\nWHAT: test_precedence now expects 1
 FIX_NOSPEC = "\n".join(l for l in FIX_OK.split("\n") if not l.startswith("SPEC:"))
 FIX_MECH = FIX_OK.replace("KIND: expectation", "KIND: mechanics")
 FIX_CODE = "VERDICT: code\nWHY: the spec is clear and the test matches it; the code is wrong"
-subst = {"@OPS": OPS, "@PARSE": PARSE, "@CLI": CLI, "@OPS_BOOL": OPS_BOOL, "@PARSE2": PARSE2,
+subst = {"@OPS": OPS, "@PARSE": PARSE, "@CLI": CLI, "@OPS_BOOL": OPS_BOOL, "@PARSE2": PARSE2, "@OPS_STRICT": OPS_STRICT,
          "@PARSE_TEST": PARSE_TEST, "@PARSE_TEST_16": PARSE_TEST_16, "@PARSE_TEST_17": PARSE_TEST_17,
          "@PARSE_TEST_WEAK": PARSE_TEST_WEAK, "@PARSE_TEST_FEWER": PARSE_TEST_FEWER,
          "@CONFTEST_BROKEN": CONFTEST_BROKEN, "@FIX_OK": FIX_OK, "@FIX_NOSPEC": FIX_NOSPEC,

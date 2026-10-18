@@ -712,7 +712,7 @@ pipeline_repo() {
     shift
     local repo scn="$TEST_ROOT/$name.scn"
     mkdir -p "$scn"
-    echo '{}' >"$scn/scenario.json"
+    [[ -f "$scn/scenario.json" ]] || echo '{}' >"$scn/scenario.json"
     repo="$(make_calc "$name")"
     add_cli_task "$repo"
     set_cfg "$repo" worker_cmd "[\"python3\", \"$FAKE_WORKER\", \"$scn/scenario.json\"]" \
@@ -1112,7 +1112,7 @@ test_autofix_draft_passes() {
 
 # autofix_refused NAME FIX_JSON WHY_REGEX: the fixer's change is refused; nothing on main moves
 autofix_refused() {
-    local name="$1" fix="$2" why="$3" repo before main_before
+    local name="$1" fix="$2" why="$3" repo before
     repo="$(PIPELINE_REPO_SETUP="$PLANT_15" pipeline_repo "$name")"
     write_scenario "$TEST_ROOT/$name.scn/scenario.json" '{
       "2": {"files": {"calc/ops.py": "@OPS"}},
@@ -1196,6 +1196,107 @@ test_autofix_barrier_and_resume() {
     rcheck "nothing merged is redone, no second fix" "$repo" \
         'len(mine("2")) == '"$n2"' and len([c for c in calls if c["role"] == "test_fix"]) == 1 and all(st(t) == "merged" for t in "234")'
     expect_rc "final_verify passes" 0 "final_verify: ok" "$BIN/final_verify"
+    cd "$REPO_ROOT"
+}
+
+# -------------------------------------------------- fix tasks without unlock
+
+BOOL_TEST='import pytest
+
+from calc.errors import CalcError
+from calc.ops import add
+
+
+def test_add_rejects_bool():
+    with pytest.raises(CalcError):
+        add(True, 1)
+
+
+def test_add_still_adds():
+    assert add(2, 3) == 5
+'
+
+# fx_reset: drop uncommitted fix-task attempts in the current repo
+fx_reset() {
+    git checkout -q -- . && git clean -fdq -- tests plan.json >/dev/null
+}
+
+test_lock_fix_tasks() {
+    echo "--- lock_fix_tasks: fix tasks after the final step, no unlock_tests ---"
+    local repo scn="$TEST_ROOT/fixtasks.scn"
+    mkdir -p "$scn"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}, "draft": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "draft": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}, "draft": {"calc/cli.py": "@CLI"}},
+      "5": {"files": {"calc/ops.py": "@OPS_BOOL"}, "draft": {"calc/ops.py": "@OPS_BOOL"}},
+      "6": {"files": {"calc/ops.py": "@OPS_STRICT"}, "draft": {"calc/ops.py": "@OPS_STRICT"}}
+    }'
+    repo="$(PIPELINE_REPO_SETUP='"$BIN/draft_check" plan.json >/dev/null && "$BIN/draft_check" --clean >/dev/null' \
+        pipeline_repo fixtasks draft_check true)"
+    cd "$repo"
+    expect_rc "baseline: the pipeline runs to the end" 0 "all waves merged" "$BIN/orchestrate"
+    expect_rc "lock_fix_tasks with nothing new is refused" 1 "no new tasks in the plan" "$BIN/lock_fix_tasks" plan.json
+
+    local task5='{"id": "5", "wave": 3, "fix": true, "desc": "add rejects booleans", "files": ["calc/ops.py"], "tests": ["tests/test_ops_bool.py"]}'
+    printf '%s' "$BOOL_TEST" >tests/test_ops_bool.py
+    add_plan_task "$task5"
+    printf '\n\ndef test_more():\n    assert True\n' >>tests/test_ops.py
+    expect_rc "refused: a locked test changed" 1 "tests/test_ops.py: a locked file changed" "$BIN/lock_fix_tasks" plan.json
+    fx_reset
+
+    printf '%s' "$BOOL_TEST" >tests/test_ops_bool.py
+    add_plan_task "$task5"
+    python3 -c 'import json; p=json.load(open("plan.json")); p["tasks"][1]["files"].append("docs/extra/"); open("plan.json","w").write(json.dumps(p))'
+    expect_rc "refused: a locked task's files widened" 1 "task 2: changed since the lock" "$BIN/lock_fix_tasks" plan.json
+    fx_reset
+
+    printf '%s' "$BOOL_TEST" >tests/test_ops_bool.py
+    add_plan_task "$task5"
+    mkdir -p tests/sub && printf 'import pytest\n' >tests/sub/conftest.py
+    expect_rc "refused: a new conftest.py" 1 "a new conftest.py could change how the locked tests run" "$BIN/lock_fix_tasks" plan.json
+    fx_reset
+
+    printf '%s' "$BOOL_TEST" >tests/test_ops_bool.py
+    add_plan_task '{"id": "5", "wave": 5, "fix": false, "desc": "x", "files": ["calc/ops.py"], "tests": ["tests/test_ops_bool.py"]}'
+    expect_rc "refused: not a fix task" 1 'needs "fix": true' "$BIN/lock_fix_tasks" plan.json
+    expect_rc "refused: not in the one new last wave" 1 "one new last wave, 3" "$BIN/lock_fix_tasks" plan.json
+    fx_reset
+
+    printf 'from calc.ops import add\n\n\ndef test_ok():\n    assert add(1, 1) == 2\n' >tests/test_ops_bool.py
+    add_plan_task "$task5"
+    expect_rc "refused: a fix test that already passes" 1 "none of its tests fails against the current code" "$BIN/lock_fix_tasks" plan.json
+    fx_reset
+
+    printf '%s' "$BOOL_TEST" >tests/test_ops_bool.py
+    add_plan_task "$task5"
+    expect_rc "refused without a draft check of the new task" 1 "draft_check" "$BIN/lock_fix_tasks" plan.json
+    expect_rc "draft_check drafts only the new fix task" 0 "draft_check: ok" "$BIN/draft_check" plan.json
+    rcheck "... one draft, for task 5, changing merged code" "$repo" \
+        '[c["task"] for c in calls if c["role"] == "draft"][-1:] == ["5"] and sum(1 for c in calls if c["role"] == "draft" and c["task"] == "5") == 1'
+    "$BIN/draft_check" --clean >/dev/null
+    local before
+    before="$(lock_sha)"
+    expect_rc "lock_fix_tasks relocks without a terminal" 0 "added fix task\(s\) 5 \(round 1 of 2\)" bash -c "'$BIN/lock_fix_tasks' plan.json </dev/null"
+    if [[ "$(lock_sha)" != "$before" && -z "$(git status --porcelain)" ]] && git rev-parse -q --verify "refs/tags/tests-superseded/${before:0:10}" >/dev/null; then
+        pass "new lock, old one archived, tree clean"
+    else
+        fail "new lock, old one archived, tree clean"
+    fi
+    expect_rc "orchestrate runs only the fix task" 0 "kept as merged \(tests unchanged by the relock\): 2, 3, 4" "$BIN/orchestrate"
+    rcheck "fix task merged" "$repo" 'st("5") == "merged"'
+    expect_rc "final_verify passes" 0 "final_verify: ok" "$BIN/final_verify"
+    expect_rc "hack_scan counts the fix round" 0 "fix-task rounds after the final step: 1" "$BIN/hack_scan"
+
+    # Round 2: strings are not numbers either.
+    printf 'import pytest\n\nfrom calc.errors import CalcError\nfrom calc.ops import add\n\n\ndef test_add_rejects_str():\n    with pytest.raises(CalcError):\n        add("1", 2)\n' >tests/test_ops_str.py
+    add_plan_task '{"id": "6", "wave": 4, "fix": true, "desc": "add rejects strings", "files": ["calc/ops.py"], "tests": ["tests/test_ops_str.py"]}'
+    "$BIN/draft_check" plan.json >/dev/null && "$BIN/draft_check" --clean >/dev/null
+    expect_rc "a second round locks" 0 "round 2 of 2" "$BIN/lock_fix_tasks" plan.json
+    expect_rc "... and runs" 0 "all waves merged" "$BIN/orchestrate"
+    printf 'from calc.ops import add\n\n\ndef test_x():\n    assert add(1, 1) == 3\n' >tests/test_ops_third.py
+    add_plan_task '{"id": "7", "wave": 5, "fix": true, "desc": "third round", "files": ["calc/ops.py"], "tests": ["tests/test_ops_third.py"]}'
+    expect_rc "a third round is refused (max_fix_rounds: 2)" 1 "2 fix round\(s\) already \(max_fix_rounds: 2\)" "$BIN/lock_fix_tasks" plan.json
     cd "$REPO_ROOT"
 }
 
@@ -1376,7 +1477,7 @@ main() {
 
     # TDD_ONLY="test_a test_b" runs just those.
     local t
-    for t in ${TDD_ONLY:-test_plan_check test_pipeline_init test_guard_hook test_worker_settings test_verify_red test_lock test_final_verify test_hack_scan test_draft_check test_orchestrate_preflight test_orchestrate_happy test_orchestrate_stuck test_orchestrate_rejects test_orchestrate_regression test_orchestrate_rate_limit test_rate_limit_detection test_orchestrate_resume_after_kill test_orchestrate_relock test_after_final test_after_final_refusals test_orchestrate_lock_moved test_orchestrate_sessions test_autofix_happy test_autofix_draft_passes test_autofix_refusals test_autofix_limit test_autofix_barrier_and_resume}; do
+    for t in ${TDD_ONLY:-test_plan_check test_pipeline_init test_guard_hook test_worker_settings test_verify_red test_lock test_final_verify test_hack_scan test_draft_check test_orchestrate_preflight test_orchestrate_happy test_orchestrate_stuck test_orchestrate_rejects test_orchestrate_regression test_orchestrate_rate_limit test_rate_limit_detection test_orchestrate_resume_after_kill test_orchestrate_relock test_after_final test_after_final_refusals test_orchestrate_lock_moved test_orchestrate_sessions test_autofix_happy test_autofix_draft_passes test_autofix_refusals test_autofix_limit test_autofix_barrier_and_resume test_lock_fix_tasks}; do
         "$t"
     done
 

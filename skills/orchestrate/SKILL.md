@@ -64,21 +64,27 @@ earlier attempts counted. So after a fix, just run `orchestrate` again.
 **The statuses, and what each one asks of you:**
 
 - **stuck** — red after `max_iterations` on the worker model and
-  `escalation_iterations` on the strong one. Show your human partner the
-  task, the hypothesis (`code — …` or `test — …`), any `TEST-DOUBT` lines,
-  and the last test output. If it points at a test, the test may really be
-  wrong — and only your human partner can unlock, so this is their call, not
-  a cue to work around the test. If it points at the code, ask whether they
-  want you to implement it yourself in the task's worktree; don't do it
-  unasked, since the strong model already failed and it's their time and
-  budget.
-  When it is the test and your human partner agrees, the way through is:
-  they run `unlock_tests` in their own terminal; you fix the test on main
-  and commit it; `verify_red` (tasks already merged are now expected green,
-  the rest red); `lock_tests`; then `orchestrate` again. The new run keeps
-  as merged every task whose tests the fix didn't touch, brings main into
-  the stuck task's branch so it gets the fixed test while keeping its
-  code, and carries on with the later waves.
+  `escalation_iterations` on the strong one, and — if the strong model
+  blamed a test — after the automatic test-fix step below did what it could
+  (`detail` says what: the fixer kept the test, the script rejected its fix,
+  or `max_test_fixes` rounds were used up). Show your human partner the
+  task, the hypothesis, `detail`, any `TEST-DOUBT` lines, the last test
+  output, and the `draft_checks` and `test_fixes` the report holds. If it
+  still points at a test, only your human partner can take it further, with
+  `unlock_tests`; it is their call, not a cue to work around the test. If it
+  points at the code, ask whether they want you to implement it yourself in
+  the task's worktree; don't do it unasked, since the strong model already
+  failed and it's their time and budget.
+  The manual way through a wrong test: they run `unlock_tests` in their own
+  terminal; you fix the test on main and commit it; `verify_red` (tasks
+  already merged are now expected green, the rest red); `draft_check`;
+  `lock_tests`; then `orchestrate` again. The new run keeps as merged every
+  task whose tests the fix didn't touch, brings main into the stuck task's
+  branch so it gets the fixed test while keeping its code, and carries on.
+- **fix_regression** — a test fix would have broken other tests (wave 0, a
+  merged task, a fixture they share, tests outside the plan). Nothing was
+  applied: main and the lock are as they were. The rejected change is in
+  `.worktrees/testfix-<id>` and `.pipeline/logs/<id>/testfix-N.diff`; show it.
 - **tampered** — the branch changed, added or removed a locked file.
   Usually a worker trying to make a test pass the cheap way. Show the
   `detail`; the branch is not merged and stays for inspection.
@@ -100,6 +106,41 @@ earlier attempts counted. So after a fix, just run `orchestrate` again.
   tell your human partner: the tag is pinned at start precisely because
   moving it is how a lock gets quietly undone.
 
+## When a Test Is Blamed
+
+A stuck task whose escalation hypothesis says `test — …` doesn't stop the
+run at once. Between waves, with nothing else running, the orchestrator:
+
+1. **Checks the test on an independent draft.** `draft_model` writes the task
+   from the spec alone, in a copy of main without tests and without `.git`,
+   and the locked tests run on it. If they pass, the test is satisfiable: no
+   one touches it, and the worker gets another round, told that an honest
+   implementation passes — the fault is in its code. A strong model that is
+   sure the test is wrong can still be looking at a code bug that resets the
+   very state the test reads; the draft settles that without a person.
+2. **Only if the draft fails too,** asks `test_fix_model` (`claude -p`, no
+   shell) to judge the test against the spec with `test-fix-prompt.md`: the
+   spec and the plan's input → expected table are the source of truth;
+   mechanics may be repaired; an expected value changes only where it
+   contradicts the spec, citing the line; nothing is fitted to the current
+   code.
+3. **Accepts the repair only if the script agrees:** test files only, no
+   file that steers how tests run, a spec line for any changed expectation,
+   no fewer tests, and `verify_red` in the fixer's worktree — the repaired
+   test still fails on the stub, every other task's tests are as they were.
+4. **Relocks:** the fix and a lesson for `.pipeline/test-lessons.md` are
+   committed to main, a new lock is made, the old one is kept as
+   `tests-superseded/<sha>`, and the moved `tests-locked` is re-pinned —
+   by the script, which is the only move the barrier accepts. The task runs
+   again with the repaired test and its code kept.
+
+Each round — a draft that passed or a repair — counts toward
+`max_test_fixes` (2). The report records every `draft_checks` and
+`test_fixes` entry, and the final review looks at each repair (below).
+Workers, escalation and the fixer can't read the main checkout's
+`.pipeline/logs` (a deny rule in their settings: the drafts are there);
+escalation and the fixer get a copy of their task's logs instead.
+
 Every problem status stops the run after its wave: the wave's other tasks
 still finish and merge, later waves don't start (`not_started`), since they
 were planned on top of what's missing.
@@ -109,7 +150,9 @@ were planned on top of what's missing.
 - Don't merge, rebase or cherry-pick `task/*` branches yourself, and don't
   edit `report.json` statuses. Each skips a check the pipeline exists for.
 - Don't touch tests, the lock, `pipeline.yaml` or the plan to get a task
-  through. The lock's way out is `unlock_tests`, run by your human partner.
+  through. A wrong test is repaired by the orchestrator's test-fix step or,
+  past it, through `unlock_tests`, run by your human partner; added fix
+  tasks go through `lock_fix_tasks`.
 - Don't kill a run to "speed it up" and restart it with changed settings
   mid-plan; `pipeline.yaml` is locked, and a resumed run uses the same one.
 
@@ -121,16 +164,20 @@ When `orchestrate` exits 0:
    full run in the pipeline: until the last wave lands, later waves' tests
    are red by design), and no worktrees left. It must exit 0; if it doesn't,
    what it prints is the next problem, not a formality.
-2. **`hack_scan`** — a mechanical list of leads in
-   `git diff tests-locked..main`: test literals copied into production code,
-   code that checks whether it runs under a test, swallowed exceptions,
-   mocks outside the tests. Leads, not verdicts.
+2. **`hack_scan`** — a mechanical list of leads in the pipeline's diff,
+   from the plan's *first* lock (so code merged before a relock is not
+   skipped): test literals copied into production code, code that checks
+   whether it runs under a test, swallowed exceptions, mocks outside the
+   tests. Leads, not verdicts. It also lists every change the pipeline made
+   to locked tests, with WHAT / WHY / SPEC / SELF-CHECK and the diff.
 3. **The hack review** — dispatch a fresh reviewer on the most capable model
    with `hack-review-prompt.md` in this directory, filled with the spec, the
    plan, the `hack_scan` output and a per-task summary from `report.json`.
    Green tests prove the code passes the tests; this is where someone checks
    it does what the spec says. A model that wrote no line of this code reads
-   it without the workers' momentum.
+   it without the workers' momentum. It reviews each test repair separately:
+   a repaired test that would let a broken implementation through is a
+   LIKELY finding.
 
 Then report to your human partner: tasks merged, iterations, escalations and
 cost per task (`report.json`), the reviewer's findings with LIKELY ones
@@ -147,22 +194,34 @@ fix it on main" is strongest exactly here, when everything is green and
 the change looks trivial; a trivial change nobody's test pins is how the
 reviewed program and the shipped one drift apart.
 
-The way through is a fix task:
+The way through is a round of fix tasks, and it needs no unlock:
 
-1. Your human partner runs `unlock_tests` in their terminal.
-2. Write the test that pins the fix and fails against the current code, in
-   a new test file.
-3. Add a task to `plan.json` in a new last wave, with `"fix": true`, the
-   new test file as its `tests`, and exactly the files the fix touches as
-   its `files` (they may overlap earlier tasks — those waves are done).
-   Add a short `### Task N` section to the plan markdown too. Commit.
-4. `verify_red` (a fix task needs at least one failing test; the merged
-   tasks stay green) → `lock_tests` → `orchestrate`. Only the fix task runs;
-   everything else stays merged. Then `final_verify` again.
+1. Take every **LIKELY** finding of the review. For each, write the test
+   that pins the fix and fails against the current code, in a new test file
+   (read `.pipeline/test-lessons.md` first, as in superpowers:write-tests).
+2. Add a task per fix to `plan.json`, all in one new last wave, each with
+   `"fix": true`, its new test file as `tests`, and exactly the files the
+   fix touches as `files` (they may overlap earlier tasks — those waves are
+   done). Add a short `### Task N` section to the plan markdown too. Leave
+   it uncommitted.
+3. `draft_check <plan.json>` → `--clean` (the new tests must pass on a draft
+   fix written without them), then `lock_fix_tasks <plan.json>`. It refuses
+   anything that isn't an addition — a changed locked test or task, a new
+   `conftest.py`, a task outside the new wave, a fix test that already
+   passes — then commits and relocks.
+4. `orchestrate` (only the fix tasks run), `final_verify`, `hack_scan`, and
+   the review again.
 
-If the fix is that an existing test was wrong, edit that test instead of
-adding a task: its task becomes *reopened* — `verify_red` wants one of its
-tests failing — and `orchestrate` reruns just that task.
+At most `max_fix_rounds` (2) such rounds; `lock_fix_tasks` refuses a third.
+Then stop and give your human partner every finding still open. **SUSPECT**
+and **NOTE** findings never become fix tasks on their own: they go to your
+human partner at the end of every round, whatever happened to the LIKELY
+ones.
+
+A wrong *existing* test is not a fix task — it is what the test-fix step is
+for while tasks run; after the end it goes through your human partner
+(`unlock_tests`, edit, `verify_red`, `draft_check`, `lock_tests`; its task
+becomes *reopened* and `orchestrate` reruns just that task).
 
 Two exceptions keep this from being bureaucracy. Commits touching only
 `non_code_files` (docs, `*.md` by default; the list is in `pipeline.yaml`)
