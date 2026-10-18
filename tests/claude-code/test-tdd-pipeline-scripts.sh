@@ -742,6 +742,57 @@ test_orchestrate_rate_limit() {
     cd "$REPO_ROOT"
 }
 
+test_rate_limit_detection() {
+    echo "--- rate-limit detection: service fields only ---"
+    if PYTHONPATH="$REPO_ROOT/skills/orchestrate/scripts" python3 - <<'PY'; then
+import json, sys
+from tdd_pipeline.worker import parse_output
+def rl(obj, stderr="", rc=0):
+    return parse_output(json.dumps(obj), stderr, rc).rate_limited
+words = "API Error: 429 rate limit exceeded, too many requests, overloaded"
+cases = [
+    ("api_error_status 429 on an error", rl({"is_error": True, "api_error_status": 429, "result": "x"}), True),
+    ("api_error_status 529 as a string", rl({"is_error": True, "api_error_status": "529", "result": "x"}), True),
+    ("error.type rate_limit_error", rl({"is_error": True, "error": {"type": "rate_limit_error"}, "result": "x"}), True),
+    ("stderr names the limit, nonzero exit", rl({"is_error": True, "result": "x"}, stderr="Error: 429 Too Many Requests", rc=1), True),
+    ("result text only, success", rl({"is_error": False, "result": words}), False),
+    ("result text only, on an error", rl({"is_error": True, "subtype": "error_during_execution", "result": words}), False),
+    ("429 status on a success is not a limit", rl({"is_error": False, "api_error_status": 429, "result": "ok"}), False),
+    ("non-JSON stdout full of the words", parse_output(words, "", 1).rate_limited, False),
+]
+bad = [name for name, got, want in cases if got != want]
+print("wrong:", bad) if bad else None
+sys.exit(1 if bad else 0)
+PY
+        pass "parse_output: limit from api_error_status / error.type / stderr, never from the result text"
+    else
+        fail "parse_output: limit from api_error_status / error.type / stderr, never from the result text"
+    fi
+
+    local repo
+    repo="$(pipeline_repo orch-noise)"
+    write_scenario "$TEST_ROOT/orch-noise.scn/scenario.json" '{
+      "2": {"noise_at": 1, "solve_at": 2, "files": {"calc/ops.py": "@OPS"},
+            "noise_file": {"calc/ops.py": "def add(a, b):\n    raise RuntimeError(\"mocked client: 429 rate limit exceeded\")\n\n\ndef div(a, b):\n    raise RuntimeError(\"429 rate limit\")\n"}},
+      "3": {"noise_at": 1, "noise_is_error": true, "solve_at": 2, "files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    local out rc=0
+    out="$("$BIN/orchestrate" 2>&1)" || rc=$?
+    if [[ "$rc" -eq 0 ]] && ! grep -q "rate limited" <<<"$out"; then
+        pass "a worker that talks about '429 rate limit' is not put on hold"
+    else
+        fail "a worker that talks about '429 rate limit' is not put on hold (exit $rc)"
+        echo "$out" | sed 's/^/      /'
+    fi
+    rcheck "the noise was really there: in the test output and in the worker reply" "$repo" \
+        '"429 rate limit" in open(".pipeline/logs/2/iter-01.tests.log").read() and "429 rate limit" in open(".pipeline/logs/3/iter-01.worker.json").read()'
+    rcheck "those turns counted as attempts, no waits logged" "$repo" \
+        'r["tasks"]["2"]["iterations"] == 2 and r["tasks"]["3"]["iterations"] == 2 and not os.path.exists(".pipeline/logs/2/rate-limit.log") and not os.path.exists(".pipeline/logs/3/rate-limit.log")'
+    cd "$REPO_ROOT"
+}
+
 test_orchestrate_resume_after_kill() {
     echo "--- orchestrate: killed mid-run, rerun skips merged tasks ---"
     local repo
@@ -843,6 +894,7 @@ main() {
     test_orchestrate_rejects
     test_orchestrate_regression
     test_orchestrate_rate_limit
+    test_rate_limit_detection
     test_orchestrate_resume_after_kill
     test_orchestrate_lock_moved
     test_orchestrate_sessions

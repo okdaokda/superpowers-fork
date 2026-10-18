@@ -13,7 +13,11 @@ Scenario, per task id (all keys optional):
   "requires": {path: s}    only solve if <path> in the worktree contains s
   "never": true            never solve
   "extra": {path: text}    also write these (tampering, out-of-scope edits)
-  "rate_limited_calls": K  first K calls answer with a rate-limit error
+  "rate_limited_calls": K  first K calls answer with api_error_status 429
+  "noise_at": N            on counted call N, answer with "429 rate limit" in the
+                           result text only (no service field); optional
+                           "noise_file": {path: text} written first (e.g. code
+                           that makes the tests print it), "noise_is_error": true
   "kill_parent_at": N      on counted call N, SIGTERM the orchestrator, then exit
   "move_tag": true         on the first call, move tests-locked to main~1
   "hypothesis": "..."      HYPOTHESIS line on escalation calls
@@ -58,7 +62,7 @@ def main():
         "logs_in_prompt": "The log of every attempt" in prompt,
     }
 
-    def emit(result, is_error=False, kind="ok"):
+    def emit(result, is_error=False, kind="ok", **service):
         entry["kind"] = kind
         with log_path.open("a") as f:
             f.write(json.dumps(entry) + "\n")
@@ -70,10 +74,25 @@ def main():
             "session_id": f"fake-{tid}-{counted}",
             "usage": {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 50},
             "total_cost_usd": 0.01,
+            **service,
         }))
 
+    # A real limit is signalled in service fields; the result text stays bland
+    # on purpose, so the orchestrator is tested on the field, not the words.
     if rate_limited_so_far < spec.get("rate_limited_calls", 0):
-        emit("API Error: 429 rate limit exceeded, please try again later", is_error=True, kind="rate_limited")
+        emit("API Error", is_error=True, kind="rate_limited", api_error_status=429)
+        return
+
+    # Noise: the worker's own words (and, via `noise_file`, the test output)
+    # talk about "429 rate limit" — as a project that fakes an HTTP client
+    # would — without any service-level limit.
+    if spec.get("noise_at") == counted:
+        if spec.get("noise_file"):
+            for path, text in spec["noise_file"].items():
+                Path(path).write_text(text)
+        emit("The mocked client returned 429 rate limit exceeded; too many requests. Retrying the design.\n"
+             "TRIED: call %d, studied the 429 rate limit path" % counted,
+             is_error=bool(spec.get("noise_is_error")), kind="noise")
         return
 
     if spec.get("move_tag") and counted == 1:

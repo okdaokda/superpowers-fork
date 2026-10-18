@@ -18,12 +18,30 @@ from pathlib import Path
 WORKER_SETTINGS_REL = ".pipeline/worker-settings.json"
 WORKER_ENV_FLAG = "TDD_PIPELINE_WORKER"
 
-# What a throttled or overloaded API looks like in `claude -p` output. These
-# never count as a failed attempt: the worker didn't get to try.
-RATE_LIMIT_RE = re.compile(
-    r"rate[ _-]?limit|\b429\b|overloaded|\b529\b|usage limit|too many requests|quota|limit reached|try again later",
+# A throttled or overloaded API never counts as a failed attempt: the worker
+# didn't get to try. It is recognized only from service fields of the
+# `claude -p` result and from the process's stderr — never from the result
+# text, which is the worker's own words and routinely quotes test output.
+# Tests in a project that fakes an HTTP client will say "429 rate limit" on
+# purpose; reading that as a real limit would park a working task forever.
+RATE_LIMIT_STATUSES = {429, 529}
+RATE_LIMIT_ERROR_TYPES = {"rate_limit_error", "overloaded_error"}
+RATE_LIMIT_STDERR_RE = re.compile(
+    r"rate[ _-]?limit|\b429\b|overloaded|\b529\b|usage limit|too many requests",
     re.I,
 )
+
+
+def _service_says_rate_limited(data: dict) -> bool:
+    status = data.get("api_error_status")
+    try:
+        if int(status) in RATE_LIMIT_STATUSES:
+            return True
+    except (TypeError, ValueError):
+        pass
+    err = data.get("error")
+    err_type = err.get("type") if isinstance(err, dict) else err
+    return isinstance(err_type, str) and err_type in RATE_LIMIT_ERROR_TYPES
 
 
 @dataclass
@@ -78,13 +96,11 @@ def parse_output(stdout: str, stderr: str, rc: int) -> Turn:
             "cache_creation": int(usage.get("cache_creation_input_tokens") or 0),
             "cost_usd": float(data.get("total_cost_usd") or 0.0),
         }
-        status = data.get("api_error_status")
-        if status in (429, 529, "429", "529"):
-            t.rate_limited = True
+        t.rate_limited = t.is_error and _service_says_rate_limited(data)
     if rc != 0:
         t.is_error = True
     if t.is_error and not t.rate_limited:
-        t.rate_limited = bool(RATE_LIMIT_RE.search(t.result + "\n" + stderr))
+        t.rate_limited = bool(RATE_LIMIT_STDERR_RE.search(stderr))
     return t
 
 
