@@ -178,7 +178,9 @@ never disagree.
   what the task really touches, including the module its tests import.
 - **`wave`** orders the work. Wave 0 is the shared ground the rest stand on:
   interfaces, types, schemas, package `__init__.py` files, `pyproject.toml`
-  and other dependency manifests. It is written in full before any worker
+  and other dependency manifests, and the fake clients and fixtures that
+  stand in for external services (LLM APIs, databases, HTTP) in the tests —
+  those go under the test directory, so they are locked with the tests. It is written in full before any worker
   starts. Waves 1, 2, … run their tasks in parallel, each wave starting only
   after the previous one is merged, so a task goes in the first wave where
   everything it consumes already exists.

@@ -55,6 +55,8 @@ model's care pays off most, and workers are not allowed to touch shared
 files at all. If the project needs a new dependency, add it here and make
 sure `setup_cmd` installs it — workers can't.
 
+Fakes for external services belong to wave 0 as well — see the next section.
+
 ## Waves 1+: Tests and Stubs Only
 
 For each task, write its tests into exactly the files its `tests` lists,
@@ -83,9 +85,42 @@ superpowers:test-driven-development's `writing-good-tests.md`:
 - **The spec's boundary values** and the plan's Review Focus inputs: empty,
   zero, negative, huge, malformed. Workers won't add cases nobody asked for.
 - **Behavior through the public interface,** not internals the worker is
-  free to shape differently, and no mocks of the unit under test.
+  free to shape differently. Never mock the unit under test or its own
+  helpers: a test that replaces the code it checks passes whatever the
+  worker writes. (External services are the opposite case — next section.)
 - **Independent of order and names:** no test that passes only after
   another ran, nothing keyed on a test's name.
+
+## External Services: Fakes Are Part of Wave 0
+
+Anything that leaves the process — an LLM API, a database, HTTP calls to a
+marketplace, the clock, the filesystem outside a temp dir — gets faked in
+the tests, always. A worker's test run must not spend money, hit rate
+limits, depend on the network, or pass because a live service happened to
+answer the way the test hoped. Faking these is not the mock warning above:
+there the mock replaces the code being checked; here it replaces the world
+around it.
+
+The fakes are written in full in wave 0, together with the interface they
+stand in for:
+
+- **The interface first.** The code under test receives the client (a
+  constructor argument, a parameter, a factory the test can set), typed by
+  a protocol or base class defined in wave 0. If the code reached for a
+  global client or a module-level `requests.get`, the only way to test it
+  would be patching internals — which is mocking the unit under test.
+- **Fakes with behavior, not just canned returns.** A fake client records
+  the calls it got, returns scripted responses, and can be told to fail
+  (timeout, 429, malformed body) so the error paths in the spec get tests.
+  Tests assert on the code's behavior and on what it sent to the fake.
+- **They live under `test_dirs`** — e.g. `tests/fakes/`, fixtures in
+  `tests/conftest.py`. That is what puts them in the lock: `lock_tests`
+  hashes everything under `test_dirs` and in `protected`, and a worker who
+  could edit the fake could make it return whatever its code needs. A fake
+  that has to live elsewhere goes into `protected` in `pipeline.yaml`
+  before the lock.
+- **No real credentials anywhere in them,** not even "test" keys: the
+  fakes are committed, and a key that reaches a commit has to be revoked.
 
 ## Prove Red, Then Lock
 
