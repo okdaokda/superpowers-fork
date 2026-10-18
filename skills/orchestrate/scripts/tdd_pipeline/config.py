@@ -1,0 +1,191 @@
+"""pipeline.yaml: the per-project settings every pipeline command reads.
+
+The file lives at the repository root. Unknown keys are an error rather than a
+warning: a misspelled `max_iteration` silently falling back to the default is
+exactly the kind of quiet misconfiguration that costs a whole run.
+"""
+
+from __future__ import annotations
+
+import copy
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+CONFIG_NAME = "pipeline.yaml"
+
+DEFAULTS: dict[str, Any] = {
+    # How tests run. {tests} expands to the selected test files (shell-quoted);
+    # empty selection means "the whole suite".
+    "runner": "pytest",
+    "test_cmd": "python -m pytest -q {tests}",
+    "test_dirs": ["tests/"],
+    # A new file matching these, anywhere, counts as a test file for the lock.
+    "test_patterns": ["test_*.py", "*_test.py", "conftest.py"],
+    # Files that steer how tests run or how the pipeline judges them. Hashed
+    # into the lock and closed to workers alongside the tests themselves.
+    "protected": [
+        "conftest.py",
+        "pytest.ini",
+        "tox.ini",
+        "pipeline.yaml",
+        ".tests.lock",
+        ".claude/settings.json",
+        ".pipeline/bin/guard_hook",
+    ],
+    # Files many tasks would touch. Only wave 0 may own them, so parallel
+    # workers never race on them and never add dependencies.
+    "shared_files": [
+        "__init__.py",
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "requirements*.txt",
+        "Pipfile",
+        "Pipfile.lock",
+        "poetry.lock",
+        "uv.lock",
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "go.mod",
+        "go.sum",
+        "Cargo.toml",
+        "Cargo.lock",
+    ],
+    # The first wrong answer from a stub; anything else failing a red test
+    # means the test is broken, not merely unimplemented.
+    "red_exceptions": ["NotImplementedError"],
+    "setup_cmd": "",
+    "main_branch": "main",
+    "worktrees_dir": ".worktrees",
+    "parallel": 2,
+    "max_iterations": 5,
+    "fresh_session_every": 3,
+    "log_tail_lines": 80,
+    "worker_model": "sonnet",
+    "escalation_model": "opus",
+    "escalation_iterations": 3,
+    "worker_timeout": 1800,
+    "test_timeout": 600,
+    "port_base": 8100,
+    # Extra environment per worktree. Placeholders: {id}, {port}, {worktree}.
+    "env": {},
+    "rate_limit_backoff": [60, 120, 300, 600],
+    "rate_limit_max_wait": 3600,
+    # Replaces `claude -p` (used by the pipeline's own tests).
+    "worker_cmd": None,
+    "worker_allowed_tools": ["Read", "Edit", "Write", "Glob", "Grep", "LS"],
+}
+
+_INT_KEYS = (
+    "parallel",
+    "max_iterations",
+    "fresh_session_every",
+    "log_tail_lines",
+    "escalation_iterations",
+    "worker_timeout",
+    "test_timeout",
+    "port_base",
+    "rate_limit_max_wait",
+)
+_LIST_KEYS = (
+    "test_dirs",
+    "test_patterns",
+    "protected",
+    "shared_files",
+    "red_exceptions",
+    "rate_limit_backoff",
+    "worker_allowed_tools",
+)
+_STR_KEYS = (
+    "runner",
+    "test_cmd",
+    "setup_cmd",
+    "main_branch",
+    "worktrees_dir",
+    "worker_model",
+    "escalation_model",
+)
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass
+class Config:
+    root: Path
+    values: dict[str, Any]
+    found: bool
+
+    def __getitem__(self, key: str) -> Any:
+        return self.values[key]
+
+
+def repo_root(start: Path | None = None) -> Path:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=start or Path.cwd(),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except subprocess.CalledProcessError as e:
+        raise ConfigError("not inside a git repository") from e
+    return Path(out).resolve()
+
+
+def parse(text: str, source: str = CONFIG_NAME) -> dict[str, Any]:
+    import yaml
+
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{source}: invalid YAML: {e}") from e
+    if not isinstance(data, dict):
+        raise ConfigError(f"{source}: top level must be a mapping")
+    return validate(data, source)
+
+
+def validate(data: dict[str, Any], source: str = CONFIG_NAME) -> dict[str, Any]:
+    unknown = sorted(set(data) - set(DEFAULTS))
+    if unknown:
+        raise ConfigError(f"{source}: unknown keys: {', '.join(unknown)}")
+    values = copy.deepcopy(DEFAULTS)
+    values.update(data)
+    for k in _INT_KEYS:
+        if not isinstance(values[k], int) or isinstance(values[k], bool) or values[k] < 0:
+            raise ConfigError(f"{source}: {k} must be a non-negative integer")
+    for k in ("parallel", "max_iterations", "fresh_session_every"):
+        if values[k] < 1:
+            raise ConfigError(f"{source}: {k} must be at least 1")
+    for k in _LIST_KEYS:
+        if not isinstance(values[k], list):
+            raise ConfigError(f"{source}: {k} must be a list")
+    for k in _STR_KEYS:
+        if not isinstance(values[k], str):
+            raise ConfigError(f"{source}: {k} must be a string")
+    if values["runner"] != "pytest":
+        raise ConfigError(f"{source}: runner {values['runner']!r} has no adapter (available: pytest)")
+    if "{tests}" not in values["test_cmd"]:
+        raise ConfigError(f"{source}: test_cmd must contain {{tests}} so single tasks can be run")
+    if not isinstance(values["env"], dict):
+        raise ConfigError(f"{source}: env must be a mapping")
+    wc = values["worker_cmd"]
+    if wc is not None and not (isinstance(wc, str) or (isinstance(wc, list) and all(isinstance(x, str) for x in wc))):
+        raise ConfigError(f"{source}: worker_cmd must be a string, a list of strings, or null")
+    return values
+
+
+def load(root: Path | None = None, required: bool = True) -> Config:
+    root = root or repo_root()
+    path = root / CONFIG_NAME
+    if not path.exists():
+        if required:
+            raise ConfigError(f"no {CONFIG_NAME} at {root} (run pipeline_init)")
+        return Config(root=root, values=copy.deepcopy(DEFAULTS), found=False)
+    return Config(root=root, values=parse(path.read_text(encoding="utf-8")), found=True)

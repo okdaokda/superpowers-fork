@@ -142,6 +142,54 @@ git commit -m "feat: add specific feature"
 ```
 ````
 
+## Machine-Readable Plan
+
+Next to the markdown plan, save its machine-readable twin with the same
+basename: `docs/superpowers/plans/YYYY-MM-DD-<feature-name>.plan.json`. The
+markdown is for people and for an implementer reading one task; the JSON is
+for scripts — the TDD pipeline runs and merges tasks from it, and a script
+can't read intent out of prose. Write both from the same decisions, so they
+never disagree.
+
+```json
+{
+  "version": 1,
+  "spec": "docs/superpowers/specs/2026-10-18-calc-design.md",
+  "plan": "docs/superpowers/plans/2026-10-18-calc.md",
+  "tasks": [
+    {"id": "1", "wave": 0, "desc": "CalcError and the Number type",
+     "files": ["calc/__init__.py", "calc/errors.py", "pyproject.toml"],
+     "tests": ["tests/test_errors.py"]},
+    {"id": "2", "wave": 1, "desc": "add/sub/mul/div; division by zero raises CalcError",
+     "files": ["calc/ops.py"], "tests": ["tests/test_ops.py"]}
+  ]
+}
+```
+
+- **`id`** is the `N` of `### Task N`. It becomes the branch name `task/<id>`.
+- **`desc`** is one or two sentences: what the task delivers, with the values
+  the spec pins. A worker reads it next to the plan and spec, so it names the
+  result, not the steps.
+- **`tests`** are the task's test files — the same files its `Test:` lines
+  name. They are how the pipeline decides the task is done, and they get
+  locked before any worker starts, so they never appear in anyone's `files`.
+- **`files`** is everything the task may change; a trailing `/` claims a whole
+  directory. A worker that edits outside it gets its branch rejected, so list
+  what the task really touches, including the module its tests import.
+- **`wave`** orders the work. Wave 0 is the shared ground the rest stand on:
+  interfaces, types, schemas, package `__init__.py` files, `pyproject.toml`
+  and other dependency manifests. It is written in full before any worker
+  starts. Waves 1, 2, … run their tasks in parallel, each wave starting only
+  after the previous one is merged, so a task goes in the first wave where
+  everything it consumes already exists.
+
+Two rules follow from parallel execution, and `plan_check` enforces both:
+tasks of one wave never share a `files` entry (their merges would conflict by
+construction), and shared files appear only in wave 0 (parallel workers would
+race on them, and a worker adding a dependency changes every other task's
+environment). If a task in a later wave seems to need a shared file, the
+change belongs in wave 0 — move it there.
+
 ## No Placeholders
 
 Every step must contain the actual content an engineer needs. These are **plan failures** — never write them:
@@ -162,17 +210,29 @@ After writing the complete plan, look at the spec with fresh eyes and check the 
 
 **3. Type consistency:** Do the types, method signatures, and property names you used in later tasks match what you defined in earlier tasks? A function called `clearLayers()` in Task 3 but `clearFullLayers()` in Task 7 is a bug.
 
+**4. JSON matches the markdown, and checks clean:** every `### Task N` has an
+entry with the same files and tests, and
+
+```bash
+<this skill's base directory>/../orchestrate/scripts/bin/plan_check docs/superpowers/plans/<filename>.plan.json
+```
+
+exits 0. It checks what a read-through misses: overlapping files within a
+wave, a test file listed as editable, a shared file outside wave 0.
+
 If you find issues, fix them inline. No need to re-review — just fix and move on. If you find a spec requirement with no task, add the task.
 
 ## Execution Handoff
 
 After saving the plan, offer execution choice:
 
-**"Plan complete and saved to `docs/superpowers/plans/<filename>.md`. Two execution options:**
+**"Plan complete and saved to `docs/superpowers/plans/<filename>.md` (+ `.plan.json`). Three execution options:**
 
 **1. Subagent-Driven (recommended)** - I dispatch a fresh subagent per task, review between tasks, fast iteration
 
 **2. Inline Execution** - Execute tasks in this session using executing-plans, batch execution with checkpoints
+
+**3. TDD pipeline** - I write all the tests now and lock them; then cheap workers implement wave by wave in parallel worktrees until a script sees the tests pass, and branches merge one by one behind checks
 
 **Which approach?"**
 
@@ -181,3 +241,8 @@ fresh subagent per task, two-stage review.
 
 **If Inline Execution chosen:** use superpowers:executing-plans — batch execution
 with checkpoints.
+
+**If TDD pipeline chosen:** use superpowers:write-tests — it writes and locks
+the tests, then hands off to superpowers:orchestrate. It fits plans whose
+tasks are well pinned by tests; when much of a task's quality lives outside
+what a test can check (UX, prose, architecture), say so and suggest option 1.

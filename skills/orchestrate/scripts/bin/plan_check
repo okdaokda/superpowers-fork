@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Validate a PLAN.json before anything is built from it: schema, unique ids,
+# no two tasks of one wave touching the same files, no test file inside a
+# task's editable files, shared files (__init__.py, pyproject, lock files)
+# only in wave 0. Run from inside the target repository.
+#
+# Usage: plan_check PLAN_JSON
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" plan_check "$@"
