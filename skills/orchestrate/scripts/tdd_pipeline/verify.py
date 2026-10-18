@@ -61,22 +61,41 @@ def _is_red(case, red_exceptions: list[str]) -> bool:
     return case.exc_type in wanted
 
 
-def merged_tasks(root: Path, plan_path: str) -> set[str]:
-    """Tasks that an earlier orchestrate run merged for this plan."""
+def prior_state(root: Path, plan: Plan, plan_path: str) -> tuple[set[str], set[str]]:
+    """(implemented, reopened) from an earlier orchestrate run of this plan.
+
+    implemented — merged, and its test files unchanged since the lock it was
+                  merged under: its tests must pass now;
+    reopened    — merged, but a test file changed since (a test fixed or
+                  extended after unlock_tests): at least one must fail, or
+                  nothing shows the change is needed.
+    """
     import json
 
     try:
         data = json.loads((root / ".pipeline" / "report.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
+        return set(), set()
     if data.get("plan") != plan_path:
-        return set()
-    return {tid for tid, t in (data.get("tasks") or {}).items() if t.get("status") == "merged"}
+        return set(), set()
+    lock_commit = data.get("lock_commit", "")
+    implemented, reopened = set(), set()
+    for t in plan.tasks:
+        if ((data.get("tasks") or {}).get(t.id) or {}).get("status") != "merged":
+            continue
+        unchanged = bool(lock_commit) and gitutil.ok(root, "diff", "--quiet", lock_commit, "--", *t.tests)
+        (implemented if unchanged else reopened).add(t.id)
+    return implemented, reopened
 
 
-def verify_red(root: Path, cfg: Config, plan: Plan, implemented: set[str] | None = None) -> VerifyResult:
+def verify_red(
+    root: Path, cfg: Config, plan: Plan, implemented: set[str] | None = None, reopened: set[str] | None = None
+) -> VerifyResult:
     res = VerifyResult(ok=False)
     implemented = implemented or set()
+    # Tests that run against real code, not a stub: they only have to show
+    # the change is needed — at least one fails, for whatever reason.
+    must_fail = (reopened or set()) | {t.id for t in plan.tasks if t.fix and t.id not in implemented}
     outside = outside_plan_tests(root, cfg, plan)
     all_tests = plan.all_tests() + outside
     adapter = adapters.get(cfg["runner"])
@@ -92,6 +111,7 @@ def verify_red(root: Path, cfg: Config, plan: Plan, implemented: set[str] | None
     red_ex = cfg["red_exceptions"]
     for task in plan.tasks:
         count = 0
+        failing = 0
         for f in task.tests:
             cases = by_file.get(f, [])
             if not cases and f not in report.collection_errors:
@@ -99,7 +119,12 @@ def verify_red(root: Path, cfg: Config, plan: Plan, implemented: set[str] | None
             for c in cases:
                 count += 1
                 where = f"task {task.id} (wave {task.wave}): {c.file}::{c.name}"
-                if task.wave == 0 or task.id in implemented:
+                if task.id in must_fail:
+                    if c.outcome == SKIPPED:
+                        res.violations.append(f"{where} — skipped ({c.message}); a skipped test proves nothing")
+                    elif c.outcome in (FAILED, ERROR) and c.phase != "teardown":
+                        failing += 1
+                elif task.wave == 0 or task.id in implemented:
                     if c.outcome != PASSED:
                         why = "wave 0 is written in full" if task.wave == 0 else "this task was already merged"
                         res.violations.append(f"{where} — {why}, its tests must pass; got {c.outcome}: {c.message}")
@@ -113,8 +138,18 @@ def verify_red(root: Path, cfg: Config, plan: Plan, implemented: set[str] | None
                     res.violations.append(
                         f"{where} — fails with {kind}{phase}, not {'/'.join(red_ex)}; it would stay red however good the code is: {c.message}"
                     )
+        if task.id in must_fail and count and not failing:
+            kind = "fix task" if task.fix else "reopened task (its tests changed since it merged)"
+            res.violations.append(
+                f"task {task.id}: {kind}, but none of its tests fails against the current code — nothing shows the change is needed"
+            )
         res.tests_per_task[task.id] = count
-        note = " — already merged, expected green" if task.id in implemented and task.wave else ""
+        if task.id in must_fail:
+            note = f" — {'fix' if task.fix else 'reopened'}: {failing} failing against the current code"
+        elif task.id in implemented and task.wave:
+            note = " — already merged, expected green"
+        else:
+            note = ""
         res.lines.append(f"task {task.id} (wave {task.wave}): {count} test(s){note}")
 
     for f in outside:

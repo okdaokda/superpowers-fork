@@ -14,6 +14,10 @@
 Wave 0 holds the shared interfaces and is written in full by write-tests; waves
 1+ go to workers, which run in parallel within a wave, so their `files` must
 not overlap and may not include shared files.
+
+A task may carry "fix": true — a change to already-merged code, added after
+the pipeline's final step. Its tests fail against the current code rather
+than against a stub.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ class Task:
     tests: list[str]
     files: list[str]
     wave: int
+    fix: bool = False
 
 
 @dataclass
@@ -126,7 +131,7 @@ def from_dict(data, source: str = "PLAN.json", root: Path | None = None, shared_
             if tid in seen_ids:
                 errors.append(f"{where}: duplicate id")
             seen_ids.add(tid)
-        unknown = sorted(set(rt) - {"id", "desc", "tests", "files", "wave"})
+        unknown = sorted(set(rt) - {"id", "desc", "tests", "files", "wave", "fix"})
         if unknown:
             errors.append(f"{where}: unknown keys: {', '.join(unknown)}")
         desc = rt.get("desc")
@@ -160,7 +165,13 @@ def from_dict(data, source: str = "PLAN.json", root: Path | None = None, shared_
             errors.append(f"{where}: a worker task needs at least one test file; its tests are how the pipeline knows it is done")
         if not lists["files"]:
             errors.append(f"{where}: files must list what the task may change")
-        tasks.append(Task(id=tid, desc=desc, tests=lists["tests"], files=lists["files"], wave=wave))
+        fix = rt.get("fix", False)
+        if not isinstance(fix, bool):
+            errors.append(f"{where}: fix must be true or false")
+            fix = False
+        if fix and wave == 0:
+            errors.append(f"{where}: a fix task changes merged code, so it can't be in wave 0")
+        tasks.append(Task(id=tid, desc=desc, tests=lists["tests"], files=lists["files"], wave=wave, fix=fix))
 
     errors.extend(_cross_checks(tasks, shared_files))
     if errors:

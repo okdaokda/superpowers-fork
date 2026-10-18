@@ -228,7 +228,7 @@ PY
     n_hooks="$(python3 -c 'import json; print(len(json.load(open(".claude/settings.json"))["hooks"]["PreToolUse"]))')"
     local n_deny
     n_deny="$(python3 -c 'import json; print(len(json.load(open(".claude/settings.json"))["permissions"]["deny"]))')"
-    if [[ "$n_hooks" == 1 && "$n_deny" == 9 && "$(git rev-parse HEAD)" == "$head_before" ]]; then
+    if [[ "$n_hooks" == 1 && "$n_deny" == 11 && "$(git rev-parse HEAD)" == "$head_before" ]]; then
         pass "second run adds no duplicate hook, no duplicate deny rules and no commit"
     else
         fail "second run adds no duplicate hook, no duplicate deny rules and no commit (hooks=$n_hooks deny=$n_deny)"
@@ -531,7 +531,18 @@ test_final_verify() {
 
     expect_rc "fails while later waves are red" 1 "full suite FAILED" "$BIN/final_verify"
     solve_calc
-    commit_all "impl" >/dev/null
+    commit_all "impl straight on main" >/dev/null
+    expect_rc "a code commit on main that bypassed the pipeline fails it" 1 \
+        "1 commit\(s\) on main after the lock changed code outside the pipeline" "$BIN/final_verify"
+    expect_rc "approve_commit refuses without a terminal" 1 "needs a person at an interactive terminal" \
+        bash -c "'$BIN/approve_commit' HEAD </dev/null"
+    expect_rc "approve_commit with a wrong word does not approve" 1 "not approved" \
+        python3 "$SCRIPT_DIR/tdd-pty-unlock.py" "$BIN/approve_commit" wrong HEAD
+    expect_rc "a person approves it at a terminal" 0 "approved" python3 "$SCRIPT_DIR/tdd-pty-unlock.py" "$BIN/approve_commit" right HEAD
+    expect_rc "an approved commit passes" 0 "approved by a person" "$BIN/final_verify"
+    mkdir -p docs && echo "# notes" >docs/notes.md && echo "readme" >README.md
+    commit_all "docs only" >/dev/null
+    expect_rc "a docs-only commit passes and is listed as non-code" 0 "non-code only \(README.md, docs/notes.md\)" "$BIN/final_verify"
     expect_rc "passes once everything is implemented and merged" 0 "final_verify: ok" "$BIN/final_verify"
 
     git worktree add -q .worktrees/task-9 -b task/9
@@ -938,6 +949,121 @@ test_orchestrate_relock() {
     cd "$REPO_ROOT"
 }
 
+# pty_person BIN ARGS...: a person at a terminal answering a confirmation
+pty_person() {
+    local bin="$1"
+    shift
+    python3 "$SCRIPT_DIR/tdd-pty-unlock.py" "$bin" right "$@"
+}
+
+add_plan_task() {
+    # add_plan_task JSON_TASK
+    python3 -c 'import json,sys; p=json.load(open("plan.json")); p["tasks"].append(json.loads(sys.argv[1])); open("plan.json","w").write(json.dumps(p, indent=1))' "$1"
+}
+
+test_after_final() {
+    echo "--- after the final step: fix task, reopened task, close ---"
+    local repo scn="$TEST_ROOT/orch-after.scn"
+    repo="$(pipeline_repo orch-after)"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}},
+      "5": {"files": {"calc/ops.py": "@OPS_BOOL"}}
+    }'
+    cd "$repo"
+    "$BIN/orchestrate" >/dev/null
+    expect_rc "baseline: pipeline finished, final_verify ok" 0 "final_verify: ok" "$BIN/final_verify"
+    rcheck "merge commits are recorded in the report" "$repo" 'all(r["tasks"][t].get("merge_commit") for t in "234")'
+
+    # --- a fix task: the change goes through the pipeline, not straight to main
+    pty_person "$BIN/unlock_tests" >/dev/null
+    cat >tests/test_ops_bool.py <<'PY'
+import pytest
+
+from calc.errors import CalcError
+from calc.ops import add
+
+
+def test_add_rejects_bool():
+    with pytest.raises(CalcError):
+        add(True, 1)
+
+
+def test_add_still_adds():
+    assert add(2, 3) == 5
+PY
+    add_plan_task '{"id": "5", "wave": 3, "fix": true, "desc": "add rejects booleans", "files": ["calc/ops.py"], "tests": ["tests/test_ops_bool.py"]}'
+    git add -A && git commit -q -m "Fix task 5: add rejects booleans"
+    expect_rc "verify_red: a fix task needs one failing test, others may pass" 0 "task 5 \(wave 3\): 2 test\(s\) — fix: 1 failing against the current code" "$BIN/verify_red" plan.json
+    expect_rc "lock_tests accepts the fix task" 0 "locked" "$BIN/lock_tests" plan.json
+    local before234
+    before234="$(grep -c '"task": "[234]"' "$scn/calls.log")"
+    expect_rc "orchestrate runs only the fix task" 0 "kept as merged \(tests unchanged by the relock\): 2, 3, 4" "$BIN/orchestrate"
+    if [[ "$(grep -c '"task": "[234]"' "$scn/calls.log")" == "$before234" ]]; then pass "tasks 2-4 not run again"; else fail "tasks 2-4 not run again"; fi
+    rcheck "fix task merged through the checks" "$repo" 'st("5") == "merged" and "Merge task 5" in git("log", "--format=%s", "main")'
+    expect_rc "final_verify ok after the fix task" 0 "final_verify: ok" "$BIN/final_verify"
+
+    # --- a reopened task: an already-merged task's test is extended
+    pty_person "$BIN/unlock_tests" >/dev/null
+    printf '\n\ndef test_power():\n    assert evaluate("2 ** 3") == 8\n' >>tests/test_parse.py
+    git commit -q -am "Extend task 3: powers"
+    expect_rc "verify_red: the reopened task needs a failing test, merged neighbours stay green" 0 \
+        "task 3 \(wave 1\): [0-9]+ test\(s\) — reopened: 1 failing" "$BIN/verify_red" plan.json
+    expect_rc "... and task 2, untouched, is still expected green" 0 "task 2 \(wave 1\): 4 test\(s\) — already merged, expected green" "$BIN/verify_red" plan.json
+    "$BIN/lock_tests" plan.json >/dev/null
+    write_scenario "$scn/scenario.json" '{"3": {"files": {"calc/parse.py": "@PARSE2"}}}'
+    expect_rc "orchestrate reruns only the reopened task" 0 "kept as merged \(tests unchanged by the relock\): 2, 4, 5" "$BIN/orchestrate"
+    rcheck "reopened task merged again" "$repo" 'st("3") == "merged" and git("log", "--format=%s", "main").count("Merge task 3") == 2'
+
+    # --- close
+    git tag tests-archive/plan HEAD~3
+    expect_rc "close_pipeline archives the lock (next free name) and removes tests-locked" 0 \
+        "archived as tests-archive/plan-2, tests-locked removed" "$BIN/close_pipeline"
+    if ! git rev-parse -q --verify refs/tags/tests-locked >/dev/null && git rev-parse -q --verify refs/tags/tests-archive/plan-2 >/dev/null; then
+        pass "tags after close: tests-archive/plan-2 present, tests-locked gone"
+    else
+        fail "tags after close: tests-archive/plan-2 present, tests-locked gone"
+    fi
+    rcheck "report marked closed" "$repo" 'r["status"] == "closed" and r["archived_as"] == "tests-archive/plan-2"'
+    echo "x = 1" >calc/extra.py && git add calc/extra.py && git commit -q -m "direct change after close"
+    expect_rc "with the pipeline closed, final_verify doesn't apply (exit 3)" 3 "no open pipeline" "$BIN/final_verify"
+    if git tag tests-locked HEAD 2>/dev/null; then
+        pass "the next lock can be created (no name clash with the archive)"
+        git tag -d tests-locked >/dev/null
+    else
+        fail "the next lock can be created (no name clash with the archive)"
+    fi
+    expect_rc "close_pipeline without an open pipeline exits 3" 3 "no open pipeline" "$BIN/close_pipeline"
+    cd "$REPO_ROOT"
+}
+
+test_after_final_refusals() {
+    echo "--- after the final step: refusals ---"
+    local repo
+    repo="$(pipeline_repo orch-after-no)"
+    write_scenario "$TEST_ROOT/orch-after-no.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}}, "3": {"files": {"calc/parse.py": "@PARSE"}}, "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    "$BIN/orchestrate" >/dev/null
+    echo "# tweak" >>calc/ops.py && git commit -q -am "three lines past the pipeline"
+    expect_rc "close_pipeline refuses while final_verify fails" 1 "not closed — final_verify must pass first" "$BIN/close_pipeline"
+    if git rev-parse -q --verify refs/tags/tests-locked >/dev/null; then pass "lock still in place after the refusal"; else fail "lock still in place after the refusal"; fi
+    git reset -q --hard HEAD~1
+
+    pty_person "$BIN/unlock_tests" >/dev/null
+    printf 'from calc.ops import add\n\n\ndef test_add_works():\n    assert add(1, 1) == 2\n' >tests/test_ops_extra.py
+    add_plan_task '{"id": "6", "wave": 3, "fix": true, "desc": "nothing really", "files": ["calc/ops.py"], "tests": ["tests/test_ops_extra.py"]}'
+    expect_rc "a fix task whose tests all pass is refused" 1 "task 6: fix task, but none of its tests fails" "$BIN/verify_red" plan.json
+
+    write_plan bad.json '[{"id": "1", "wave": 0, "fix": true, "desc": "x", "files": ["a.py"], "tests": []},
+                          {"id": "2", "wave": 1, "fix": "yes", "desc": "y", "files": ["b.py"], "tests": ["tests/test_b.py"]}]'
+    expect_rc "plan_check: fix in wave 0 is rejected" 1 "a fix task changes merged code, so it can't be in wave 0" "$BIN/plan_check" bad.json
+    expect_rc "plan_check: fix must be a boolean" 1 "fix must be true or false" "$BIN/plan_check" bad.json
+    cd "$REPO_ROOT"
+}
+
 test_orchestrate_lock_moved() {
     echo "--- orchestrate: lock tag moved mid-run ---"
     local repo
@@ -1015,6 +1141,8 @@ main() {
     test_rate_limit_detection
     test_orchestrate_resume_after_kill
     test_orchestrate_relock
+    test_after_final
+    test_after_final_refusals
     test_orchestrate_lock_moved
     test_orchestrate_sessions
 

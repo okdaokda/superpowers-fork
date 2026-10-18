@@ -75,7 +75,7 @@ def _print_plan_errors(cmd: str, e: plan_mod.PlanError) -> int:
 
 
 def cmd_verify_red(args: list[str]) -> int:
-    from .verify import merged_tasks, verify_red
+    from .verify import prior_state, verify_red
 
     if len(args) != 1:
         _err("usage: verify_red PLAN_JSON")
@@ -86,7 +86,7 @@ def cmd_verify_red(args: list[str]) -> int:
         plan, rel = _load_plan(root, cfg, args[0])
     except plan_mod.PlanError as e:
         return _print_plan_errors("verify_red", e)
-    res = verify_red(root, cfg, plan, merged_tasks(root, rel))
+    res = verify_red(root, cfg, plan, *prior_state(root, plan, rel))
     for line in res.lines:
         print(line)
     if res.ok:
@@ -202,7 +202,32 @@ def cmd_hack_scan(args: list[str]) -> int:
     return 0
 
 
+def cmd_close_pipeline(args: list[str]) -> int:
+    from .final import close_pipeline
+
+    if args:
+        _err("usage: close_pipeline")
+        return 2
+    root = config_mod.repo_root()
+    rc, lines = close_pipeline(root, config_mod.load(root))
+    print("\n".join(lines))
+    return rc
+
+
+def cmd_approve_commit(args: list[str]) -> int:
+    from . import lock
+
+    if len(args) != 1:
+        _err("usage: approve_commit COMMIT")
+        return 2
+    rc, lines = lock.approve_commit(config_mod.repo_root(), args[0])
+    print("\n".join(lines))
+    return rc
+
+
 COMMANDS = {
+    "approve_commit": cmd_approve_commit,
+    "close_pipeline": cmd_close_pipeline,
     "hack_scan": cmd_hack_scan,
     "orchestrate": cmd_orchestrate,
     "worker_settings": cmd_worker_settings,

@@ -52,6 +52,9 @@ TAG_DENY_RULES = [
     "Bash(git push *-f*tests-locked*)",
     "Bash(git push *:*tests-locked*)",
     "Bash(git update-ref *tests-locked*)",
+    # approve_commit's record: a person approves, not the session.
+    "Bash(git tag *tests-approved*)",
+    "Bash(git update-ref *tests-approved*)",
 ]
 IGNORE_LINES = [
     ".worktrees/",

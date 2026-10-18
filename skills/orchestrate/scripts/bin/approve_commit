@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Let a person accept one commit on main that bypassed the pipeline (final_verify
+# otherwise rejects code changes after the lock). Interactive terminal only, like
+# unlock_tests; records the approval as tag tests-approved/<sha>.
+#
+# Usage: approve_commit COMMIT
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" approve_commit "$@"

@@ -55,6 +55,9 @@ DEFAULTS: dict[str, Any] = {
         "Cargo.toml",
         "Cargo.lock",
     ],
+    # Commits to main that touch only these don't need the pipeline (final_verify).
+    # Keep it to prose: anything that runs or configures belongs in a task.
+    "non_code_files": ["*.md", "*.rst", "docs/**", "LICENSE*", "NOTICE*", "CHANGELOG*", "AUTHORS*"],
     # The first wrong answer from a stub; anything else failing a red test
     # means the test is broken, not merely unimplemented.
     "red_exceptions": ["NotImplementedError"],
@@ -96,6 +99,7 @@ _LIST_KEYS = (
     "test_patterns",
     "protected",
     "shared_files",
+    "non_code_files",
     "red_exceptions",
     "rate_limit_backoff",
     "worker_allowed_tools",

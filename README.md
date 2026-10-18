@@ -232,6 +232,7 @@ orchestrate   ─► per wave: worktree task/<id> → claude -p (sonnet) until t
                  task's tests pass → escalate to opus → merge one by one:
                  lock pin · check_lock · scope · merge --no-ff · regression
 finish        ─► final_verify · hack_scan · hack review on the strongest model
+                 · fixes as "fix" tasks · close_pipeline → tests-archive/<plan>
 ```
 
 ### Connecting a new project
@@ -263,6 +264,14 @@ in the project's environment, and the `claude` CLI logged in.
    (status, iterations, tokens, cost per task) and `.pipeline/logs/<id>/`.
    A rerun resumes: merged tasks are skipped.
 5. On exit 0: `final_verify`, `hack_scan`, and the hack review.
+6. Fixes after the review go through the pipeline too: unlock, a failing
+   test, a `"fix": true` task in a new last wave, lock, orchestrate. While
+   the pipeline is open, `final_verify` fails on any code commit to main
+   that isn't a recorded task merge — docs-only commits (`non_code_files`)
+   and commits a person accepts with `approve_commit` excepted.
+7. `close_pipeline`: final_verify once more, then the lock is archived as
+   `tests-archive/<plan>` and `tests-locked` removed. The next feature locks
+   afresh.
 
 All commands are in `skills/orchestrate/scripts/bin/` and run from the
 project root:
@@ -275,7 +284,9 @@ project root:
 | `lock_tests PLAN` | verify_red, then hash, commit, tag `tests-locked` | 0 / 1 |
 | `check_lock [--ref R]` | R against the tag: modified / added / deleted tests | 0 / 1 / 3 |
 | `orchestrate` | run the waves | 0 done, 1 stopped, 2 preflight, 3 paused |
-| `final_verify` | check_lock on main, full suite, no worktrees | 0 / 1 |
+| `final_verify` | check_lock on main, no code commits past the pipeline, full suite, no worktrees | 0 / 1 / 3 closed |
+| `approve_commit SHA` | a person accepts one commit made outside the pipeline — interactive terminal only | 0 / 1 |
+| `close_pipeline` | final_verify, then archive the lock to `tests-archive/<plan>` | 0 / 1 / 3 |
 | `hack_scan` | leads for the hack review | 0 |
 | `unlock_tests` | remove the lock — interactive terminal only | 0 / 1 |
 

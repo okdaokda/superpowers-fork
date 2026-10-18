@@ -49,6 +49,10 @@ shared_files:
   - Cargo.toml
   - Cargo.lock
 
+# Commits to main touching only these pass final_verify without the pipeline.
+# Anything else after the lock goes through a task (or approve_commit).
+non_code_files: ["*.md", "*.rst", "docs/**", "LICENSE*", "NOTICE*", "CHANGELOG*", "AUTHORS*"]
+
 # --- Worktrees -----------------------------------------------------------------
 main_branch: main
 worktrees_dir: .worktrees

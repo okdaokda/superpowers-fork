@@ -10,6 +10,11 @@ from pathlib import Path
 
 LOCK_TAG = "tests-locked"
 LOCK_FILE = ".tests.lock"
+# Closed pipelines keep their lock here. Not "tests-locked/<plan>": git can't
+# hold both a ref and refs nested under the same name, so that would make
+# the next `tests-locked` impossible to create.
+ARCHIVE_PREFIX = "tests-archive/"
+APPROVED_PREFIX = "tests-approved/"
 
 
 class GitError(RuntimeError):

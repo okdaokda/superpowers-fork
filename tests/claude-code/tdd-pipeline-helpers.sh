@@ -186,8 +186,9 @@ open(path, "w").write(text)
 PY
 }
 
-# write_scenario FILE JSON: fake-worker scenario; the strings "@OPS", "@PARSE"
-# and "@CLI" stand for the real implementations of those modules.
+# write_scenario FILE JSON: fake-worker scenario; the strings "@OPS", "@PARSE",
+# "@CLI" stand for the real implementations of those modules, "@OPS_BOOL" and
+# "@PARSE2" for later fixed/extended versions.
 write_scenario() {
     python3 - "$1" "$2" <<'PY'
 import json, sys
@@ -226,7 +227,12 @@ def main(argv: list[str]) -> int:
     print(evaluate(argv[0]))
     return 0
 """
-subst = {"@OPS": OPS, "@PARSE": PARSE, "@CLI": CLI}
+# A later fix: booleans are not numbers.
+OPS_BOOL = OPS.replace("def add(a: float, b: float) -> float:\n    return a + b",
+    "def add(a: float, b: float) -> float:\n    if isinstance(a, bool) or isinstance(b, bool):\n        raise CalcError(\"not a number\")\n    return a + b")
+# A later extension: ** for powers.
+PARSE2 = PARSE.replace("ast.Div: operator.truediv}", "ast.Div: operator.truediv, ast.Pow: operator.pow}")
+subst = {"@OPS": OPS, "@PARSE": PARSE, "@CLI": CLI, "@OPS_BOOL": OPS_BOOL, "@PARSE2": PARSE2}
 def fix(v):
     if isinstance(v, dict):
         return {k: fix(x) for k, x in v.items()}

@@ -33,7 +33,7 @@ from . import gitutil, paths
 from .config import Config
 from .gitutil import LOCK_FILE, LOCK_TAG
 from .plan import Plan
-from .verify import merged_tasks, verify_red
+from .verify import prior_state, verify_red
 
 UNLOCK_WORDS = ["otter", "maple", "harbor", "copper", "lantern", "meadow", "falcon", "cinder", "willow", "quartz"]
 
@@ -79,7 +79,7 @@ def lock_tests(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple[int
             f"  {p}" for p in unrelated
         ]
 
-    vr = verify_red(root, cfg, plan, merged_tasks(root, plan_path))
+    vr = verify_red(root, cfg, plan, *prior_state(root, plan, plan_path))
     if not vr.ok:
         return 1, ["lock_tests: refused — verify_red fails:"] + [f"  - {v}" for v in vr.violations]
 
@@ -154,31 +154,75 @@ def check_lock(root: Path, ref: str = "HEAD") -> tuple[int, list[str]]:
     return 0, [f"check_lock: ok — {ref} matches {LOCK_TAG} ({len(locked)} files)"]
 
 
-def unlock_tests(root: Path) -> tuple[int, list[str]]:
-    # The point of this command is that a person decides. Claude's shell has
-    # no terminal attached, so it cannot get past this check; it has to ask.
+def _person_confirms(intro: list[str], what: str) -> tuple[bool, str]:
+    """Ask a person at an interactive terminal to type a random word.
+
+    Claude's shell has no terminal attached, so it can't get past this; it has
+    to ask its human partner. (A determined program can fake a terminal — the
+    tag pin and check_lock are what catch that; this keeps the honest path
+    with the person.)
+    """
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return 1, [
-            "unlock_tests: needs a person at an interactive terminal. If you are an agent: stop and ask your",
-            "human partner to run this command themselves, naming which test is wrong and why.",
-        ]
-    if not gitutil.tag_exists(root):
-        return 3, [f"unlock_tests: no {LOCK_TAG} tag — nothing to unlock"]
+        return False, (
+            f"needs a person at an interactive terminal. If you are an agent: stop and ask your human partner to "
+            f"run this command themselves, saying what it is for."
+        )
     word = f"{secrets.choice(UNLOCK_WORDS)}-{secrets.randbelow(9000) + 1000}"
-    sha = gitutil.out(root, "rev-parse", "--short", f"{LOCK_TAG}^{{commit}}")
-    print(f"This removes the test lock (tag {LOCK_TAG} at {sha}). Workers and merges stop being checked against it")
-    print("until lock_tests runs again.")
+    for line in intro:
+        print(line)
     try:
-        typed = input(f"Type {word} to unlock: ").strip()
+        typed = input(f"Type {word} to {what}: ").strip()
     except EOFError:
         typed = ""
-    if typed != word:
-        return 1, ["unlock_tests: confirmation did not match — still locked"]
-    gitutil.git(root, "tag", "-d", LOCK_TAG)
+    return (typed == word), "confirmation did not match"
+
+
+def _log(root: Path, line: str) -> None:
     log = root / ".pipeline" / "logs" / "unlock.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as f:
-        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} unlocked {LOCK_TAG} at {sha}\n")
+        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {line}\n")
+
+
+def unlock_tests(root: Path) -> tuple[int, list[str]]:
+    if not gitutil.tag_exists(root):
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            ok, why = _person_confirms([], "unlock")
+            return 1, [f"unlock_tests: {why}"]
+        return 3, [f"unlock_tests: no {LOCK_TAG} tag — nothing to unlock"]
+    sha = gitutil.out(root, "rev-parse", "--short", f"{LOCK_TAG}^{{commit}}")
+    ok, why = _person_confirms(
+        [f"This removes the test lock (tag {LOCK_TAG} at {sha}). Workers and merges stop being checked against it",
+         "until lock_tests runs again."],
+        "unlock",
+    )
+    if not ok:
+        return 1, [f"unlock_tests: {why} — still locked"]
+    gitutil.git(root, "tag", "-d", LOCK_TAG)
+    _log(root, f"unlocked {LOCK_TAG} at {sha}")
     return 0, [
         f"unlock_tests: unlocked (was {sha}). Fix the tests, then run verify_red and lock_tests <plan.json> again.",
     ]
+
+
+def approve_commit(root: Path, rev: str) -> tuple[int, list[str]]:
+    """A person accepts one commit on main that bypassed the pipeline.
+
+    Records it as tag tests-approved/<sha10>, which final_verify honours.
+    """
+    if not gitutil.ref_exists(root, rev):
+        return 2, [f"approve_commit: unknown commit {rev!r}"]
+    sha = gitutil.out(root, "rev-parse", f"{rev}^{{commit}}")
+    subject = gitutil.out(root, "log", "-1", "--format=%s", sha)
+    files = gitutil.out(root, "diff", "--name-only", f"{sha}^1", sha).splitlines()
+    ok, why = _person_confirms(
+        [f"Approve commit {sha[:10]} \"{subject}\" as a change to main outside the pipeline.",
+         f"Files: {', '.join(files[:10])}{' …' if len(files) > 10 else ''}",
+         "No locked test or review checked it; final_verify will accept it from now on."],
+        "approve",
+    )
+    if not ok:
+        return 1, [f"approve_commit: {why} — not approved"]
+    gitutil.git(root, "tag", f"{gitutil.APPROVED_PREFIX}{sha[:10]}", sha)
+    _log(root, f"approved {sha} {subject}")
+    return 0, [f"approve_commit: {sha[:10]} approved ({gitutil.APPROVED_PREFIX}{sha[:10]})"]

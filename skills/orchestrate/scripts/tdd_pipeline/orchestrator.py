@@ -459,7 +459,8 @@ class Orchestrator:
                     rep.update_task(tid, status="conflict", detail=(m.stdout + m.stderr).decode(errors="replace").strip()[-500:])
                     self._say(f"task {tid}: CONFLICT merging into {main}; merge aborted")
                     continue
-                rep.update_task(tid, status="merged")
+                # final_verify accepts a commit on main after the lock only if it is one of these.
+                rep.update_task(tid, status="merged", merge_commit=gitutil.out(self.root, "rev-parse", "HEAD"))
                 tests = self._regression_tests()
                 cmd = runner.expand(self.cfg["test_cmd"], tests=tests, root=self.root, worktree=self.root, task_id="main")
                 res = runner.run_shell(cmd, cwd=self.root, timeout=self.cfg["test_timeout"], env=self._main_env())
@@ -467,7 +468,7 @@ class Orchestrator:
                 log.write_text(f"$ {cmd}\n{res.output}", encoding="utf-8")
                 if res.rc != 0:
                     gitutil.git(self.root, "reset", "-q", "--hard", "ORIG_HEAD")
-                    rep.update_task(tid, status="regression", detail=f"tests on {main} failed after the merge, merge rolled back; see {log.relative_to(self.root)}")
+                    rep.update_task(tid, status="regression", merge_commit="", detail=f"tests on {main} failed after the merge, merge rolled back; see {log.relative_to(self.root)}")
                     self._say(f"task {tid}: REGRESSION after merge — rolled back")
                     continue
             self._say(f"task {tid}: merged into {main}")

@@ -52,7 +52,7 @@ that isn't one of the plan's. It names what's wrong; fix exactly that.
 
 | Exit | Meaning | Next |
 |---|---|---|
-| 0 | every wave merged | finish (below) |
+| 0 | every wave merged | finish, then close (below) |
 | 1 | stopped after a wave with problem tasks, or aborted | per status, below |
 | 2 | preflight refused | fix what it names, rerun |
 | 3 | paused: rate limits outlasted `rate_limit_max_wait` | rerun later; it resumes |
@@ -135,6 +135,47 @@ When `orchestrate` exits 0:
 Then report to your human partner: tasks merged, iterations, escalations and
 cost per task (`report.json`), the reviewer's findings with LIKELY ones
 first, and any gaps it found — behavior the spec asks for that no test
-pins. Each LIKELY finding is their decision: fixing it means changing code
-on main outside the pipeline, or a test that pins the behavior (which
-means unlocking).
+pins. Which findings get fixed is their decision.
+
+## Changes After the Final Step
+
+While the pipeline is open (`tests-locked` exists), every code change to
+main goes through it — including the three-line fix the review just
+suggested. `final_verify` holds you to that: it fails on any commit after
+the lock that isn't a merge the orchestrator recorded. The pull to "just
+fix it on main" is strongest exactly here, when everything is green and
+the change looks trivial; a trivial change nobody's test pins is how the
+reviewed program and the shipped one drift apart.
+
+The way through is a fix task:
+
+1. Your human partner runs `unlock_tests` in their terminal.
+2. Write the test that pins the fix and fails against the current code, in
+   a new test file.
+3. Add a task to `plan.json` in a new last wave, with `"fix": true`, the
+   new test file as its `tests`, and exactly the files the fix touches as
+   its `files` (they may overlap earlier tasks — those waves are done).
+   Add a short `### Task N` section to the plan markdown too. Commit.
+4. `verify_red` (a fix task needs at least one failing test; the merged
+   tasks stay green) → `lock_tests` → `orchestrate`. Only the fix task runs;
+   everything else stays merged. Then `final_verify` again.
+
+If the fix is that an existing test was wrong, edit that test instead of
+adding a task: its task becomes *reopened* — `verify_red` wants one of its
+tests failing — and `orchestrate` reruns just that task.
+
+Two exceptions keep this from being bureaucracy. Commits touching only
+`non_code_files` (docs, `*.md` by default; the list is in `pipeline.yaml`)
+pass `final_verify` as they are. And your human partner can accept one
+specific commit with `approve_commit <sha>` in their terminal — their
+call, after seeing what it changes; don't steer them there to save a cycle.
+
+## Closing the Pipeline
+
+When the review's findings are dealt with and `final_verify` passes, run
+`close_pipeline`. It runs `final_verify` once more and, only if it passes,
+archives the lock as `tests-archive/<plan>` and removes `tests-locked`. The
+pipeline is then closed: the after-the-lock check no longer applies, and the
+next feature in this repository goes through the whole thing again with its
+own plan and its own lock. Close only when your human partner is done with
+this plan — reopening means a new plan.

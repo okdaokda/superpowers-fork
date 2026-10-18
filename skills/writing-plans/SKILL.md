@@ -191,6 +191,9 @@ never disagree.
 - **`files`** is everything the task may change; a trailing `/` claims a whole
   directory. A worker that edits outside it gets its branch rejected, so list
   what the task really touches, including the module its tests import.
+- **`fix`** (optional, `true`) marks a task added after the pipeline's final
+  step to change already-merged code; superpowers:orchestrate describes
+  that path. Plans written up front never need it.
 - **`wave`** orders the work. Wave 0 is the shared ground the rest stand on:
   interfaces, types, schemas, package `__init__.py` files, `pyproject.toml`
   and other dependency manifests, and the fake clients and fixtures that
