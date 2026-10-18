@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import config as config_mod
 
+LOCK_TAG_NAME = "tests-locked"
 HOOK_REL = ".pipeline/bin/guard_hook"
 SETTINGS_REL = ".claude/settings.json"
 HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
@@ -35,6 +36,23 @@ HOOK_COMMAND = (
     f"[ -f {HOOK_REL} ] || {{ echo 'tdd-pipeline guard: {HOOK_REL} is missing; worker edits blocked' >&2; exit 2; }}; "
     f"exec python3 {HOOK_REL}"
 )
+# Claude Code deny rules against removing or moving the lock tag. A cheap extra
+# layer only: deny rules match command text, so `git -C . tag -d …` or
+# `bash -c '…'` get past them (Claude Code's docs say so plainly). What
+# actually catches a moved tag is the orchestrator pinning its commit at start.
+# A `*` matches any text, spaces included, so "-d" also covers --delete and
+# "-f" --force, in either argument order.
+TAG_DENY_RULES = [
+    "Bash(git tag *-d*tests-locked*)",
+    "Bash(git tag *tests-locked*-d*)",
+    "Bash(git tag *-f*tests-locked*)",
+    "Bash(git tag *tests-locked*-f*)",
+    "Bash(git push *-d*tests-locked*)",
+    "Bash(git push *tests-locked*-d*)",
+    "Bash(git push *-f*tests-locked*)",
+    "Bash(git push *:*tests-locked*)",
+    "Bash(git update-ref *tests-locked*)",
+]
 IGNORE_LINES = [
     ".worktrees/",
     ".pipeline/logs/",
@@ -124,16 +142,27 @@ def run(root: Path) -> list[str]:
             raise InitError(f"{SETTINGS_REL} is not valid JSON ({e}); fix it and rerun") from e
         if not isinstance(settings, dict):
             raise InitError(f"{SETTINGS_REL} must be a JSON object")
-    if _hook_present(settings):
-        report.append(f"kept      {SETTINGS_REL} (guard hook already wired)")
-    else:
+    changes = []
+    if not _hook_present(settings):
         hooks = settings.setdefault("hooks", {})
         hooks.setdefault("PreToolUse", []).append(
             {"matcher": HOOK_MATCHER, "hooks": [{"type": "command", "command": HOOK_COMMAND}]}
         )
+        changes.append("PreToolUse guard hook")
+    perms = settings.setdefault("permissions", {})
+    deny = perms.setdefault("deny", [])
+    if not isinstance(deny, list):
+        raise InitError(f"{SETTINGS_REL}: permissions.deny must be a list")
+    new_rules = [r for r in TAG_DENY_RULES if r not in deny]
+    if new_rules:
+        deny.extend(new_rules)
+        changes.append(f"{len(new_rules)} deny rules for the {LOCK_TAG_NAME} tag")
+    if changes:
         settings_path.parent.mkdir(parents=True, exist_ok=True)
         settings_path.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        report.append(f"updated   {SETTINGS_REL} (PreToolUse guard hook added)")
+        report.append(f"updated   {SETTINGS_REL} (+ {', '.join(changes)})")
+    else:
+        report.append(f"kept      {SETTINGS_REL} (guard hook and deny rules present)")
 
     # 4. .gitignore
     gi_path = root / ".gitignore"

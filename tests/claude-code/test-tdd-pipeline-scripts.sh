@@ -216,15 +216,42 @@ sys.exit(config.parse(open("pipeline.yaml").read()) != config.DEFAULTS)'; then
         fail "generated pipeline.yaml parses and equals the defaults"
     fi
 
+    # Deny rules for the lock tag, matched the way Claude Code documents Bash
+    # rules: the whole command text, `*` = any text including spaces.
+    if python3 - <<'PY'; then
+import json, re, sys
+s = json.load(open(".claude/settings.json"))
+deny = s["permissions"]["deny"]
+rules = [r[5:-1] for r in deny if r.startswith("Bash(") and "tests-locked" in r]
+def hit(cmd):
+    return any(re.fullmatch(".*".join(map(re.escape, r.split("*"))), cmd) for r in rules)
+must = ["git tag -d tests-locked", "git tag --delete tests-locked", "git tag -f tests-locked HEAD~1",
+        "git tag tests-locked HEAD -f", "git tag --force tests-locked", "git push origin --delete tests-locked",
+        "git push --delete origin tests-locked", "git push -d origin tests-locked",
+        "git push origin :refs/tags/tests-locked", "git push -f origin tests-locked",
+        "git update-ref -d refs/tags/tests-locked"]
+must_not = ["git tag", "git tag -l", "git tag v1.0", "git tag -d v1.0", "git push origin main", "git push -f origin feature"]
+missed = [c for c in must if not hit(c)]
+wrong = [c for c in must_not if hit(c)]
+if missed or wrong or len(rules) != 9:
+    print("missed:", missed, "over-blocked:", wrong, "rules:", len(rules)); sys.exit(1)
+PY
+        pass "deny rules cover deleting/moving tests-locked in its usual forms, not other tags"
+    else
+        fail "deny rules cover deleting/moving tests-locked in its usual forms, not other tags"
+    fi
+
     local head_before
     head_before="$(git rev-parse HEAD)"
     expect_rc "second run is idempotent" 0 "nothing to commit" "$BIN/pipeline_init"
     local n_hooks
     n_hooks="$(python3 -c 'import json; print(len(json.load(open(".claude/settings.json"))["hooks"]["PreToolUse"]))')"
-    if [[ "$n_hooks" == 1 && "$(git rev-parse HEAD)" == "$head_before" ]]; then
-        pass "second run adds no duplicate hook and no commit"
+    local n_deny
+    n_deny="$(python3 -c 'import json; print(len(json.load(open(".claude/settings.json"))["permissions"]["deny"]))')"
+    if [[ "$n_hooks" == 1 && "$n_deny" == 9 && "$(git rev-parse HEAD)" == "$head_before" ]]; then
+        pass "second run adds no duplicate hook, no duplicate deny rules and no commit"
     else
-        fail "second run adds no duplicate hook and no commit (hooks=$n_hooks)"
+        fail "second run adds no duplicate hook, no duplicate deny rules and no commit (hooks=$n_hooks deny=$n_deny)"
     fi
 
     git worktree add -q .worktrees/task-1 -b task/1 2>/dev/null
@@ -520,6 +547,12 @@ test_lock() {
     expect_rc "a second lock is refused" 1 "already exists" "$BIN/lock_tests" plan.json
 
     expect_rc "check_lock passes on the locked commit" 0 "ok — HEAD matches tests-locked" "$BIN/check_lock"
+
+    # CRLF checkout: hashes are of git blobs, so working-tree line endings don't matter.
+    git config core.autocrlf true && rm tests/test_ops.py && git checkout -q -- tests/test_ops.py
+    if grep -q $'\r' tests/test_ops.py; then pass "test file is now checked out with CRLF"; else fail "test file is now checked out with CRLF"; fi
+    expect_rc "a CRLF checkout of the locked tests still passes check_lock" 0 "ok" "$BIN/check_lock"
+    git config --unset core.autocrlf && rm tests/test_ops.py && git checkout -q -- tests/test_ops.py
 
     git checkout -q -b impl main
     solve_calc
