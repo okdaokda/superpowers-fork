@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""PreToolUse hook: keep pipeline workers out of the tests and pipeline files.
+
+pipeline_init copies this file to <project>/.pipeline/bin/guard_hook and wires
+it into the project's .claude/settings.json; the hook command there only calls
+it when TDD_PIPELINE_WORKER=1, which the orchestrator sets for its workers.
+
+Reads the hook payload on stdin. Blocks (exit 2, reason on stderr — Claude Code
+shows it to the model) an Edit/Write/MultiEdit/NotebookEdit of:
+  - any file recorded in .tests.lock, or under its test_dirs;
+  - any path matching its test_patterns, protected or shared_files patterns;
+  - anything outside the worktree the worker runs in.
+With no .tests.lock it blocks every write: workers only exist after the lock,
+so a missing lock means something is wrong, and failing open would hide it.
+
+Deliberately stdlib-only and Python 3.8-compatible: it runs under whatever
+python3 the machine has, not the pipeline's interpreter.
+"""
+
+import json
+import os
+import posixpath
+import re
+import sys
+
+LOCK_NAME = ".tests.lock"
+
+
+def block(reason):
+    sys.stderr.write("tdd-pipeline guard: " + reason + "\n")
+    sys.exit(2)
+
+
+def compile_glob(pattern):
+    out = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def matches(pattern, path):
+    # Same rules as tdd_pipeline/paths.py: no "/" means basename at any depth.
+    pattern = pattern.strip()
+    if "/" not in pattern.rstrip("/"):
+        return bool(compile_glob(pattern).match(posixpath.basename(path)))
+    return bool(compile_glob(pattern.lstrip("/")).match(path))
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        block("could not parse the hook payload; blocking to be safe")
+
+    tool_input = payload.get("tool_input") or {}
+    target = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if not target:
+        block("no file path in a %s call; blocking to be safe" % payload.get("tool_name"))
+
+    root = os.path.realpath(payload.get("cwd") or os.getcwd())
+    abs_target = os.path.realpath(os.path.join(root, target))
+    rel = os.path.relpath(abs_target, root).replace(os.sep, "/")
+    if rel == ".." or rel.startswith("../"):
+        block("%s is outside this worktree (%s); workers change only their own worktree" % (target, root))
+
+    lock_path = os.path.join(root, LOCK_NAME)
+    try:
+        with open(lock_path, encoding="utf-8") as f:
+            lock = json.load(f)
+    except (OSError, ValueError):
+        block("no readable %s in %s; worker edits are blocked until the tests are locked" % (LOCK_NAME, root))
+
+    if rel in (lock.get("files") or {}):
+        block("%s is a locked test file. Make the tests pass by changing the implementation; "
+              "if you believe the test itself is wrong, say so in your final message instead." % rel)
+    for d in lock.get("test_dirs") or []:
+        d = d.rstrip("/") + "/"
+        if rel.startswith(d):
+            block("%s is inside the locked test directory %s." % (rel, d))
+    for key, why in (
+        ("test_patterns", "looks like a test file, and new tests can't be added after the lock"),
+        ("protected", "controls how tests run or are judged"),
+        ("shared_files", "is a shared file owned by wave 0; workers may not change it or add dependencies"),
+    ):
+        for pat in lock.get(key) or []:
+            if matches(pat, rel):
+                block("%s %s (pattern %r in %s)." % (rel, why, pat, key))
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

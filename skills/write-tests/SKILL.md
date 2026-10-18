@@ -1,0 +1,124 @@
+---
+name: write-tests
+description: Use when an approved plan with a .plan.json is to be executed through the TDD pipeline — writes wave 0 in full and the tests for every later task, proves those tests fail for the right reason, and locks them before any worker starts.
+---
+
+# Write Tests
+
+## Overview
+
+In the TDD pipeline the tests are the specification the workers are held to.
+Workers run on a cheaper model and stop the moment a script sees their tests
+pass, so they will build exactly what the tests accept — no more. A gap in a
+test becomes a gap in the program; a test that a hardcoded value satisfies
+gets a hardcoded value. That is why this skill runs in the main session on
+the strongest model, and why it writes no implementation: the tests have to
+stand on the spec alone.
+
+The output is a locked commit: wave 0 complete and green, every later task's
+tests present and red for the right reason, stubs that let them import, and
+`.tests.lock` recording the hash of every test file. From there
+superpowers:orchestrate takes over.
+
+**Announce at start:** "I'm using the write-tests skill to write and lock the tests."
+
+The scripts named below live in `../orchestrate/scripts/bin/` relative to
+this skill's base directory; run them from the target repository's root.
+Each decides by exit code — 0 means passed — and you go by the exit code,
+not by your reading of the output.
+
+## Before Writing
+
+You need the spec, the plan, and its `.plan.json` (from
+superpowers:writing-plans). Run `plan_check <plan.json>` first; a plan that
+fails it would fail later anyway, after workers have spent money on it.
+
+Work on the main branch with a clean tree — `lock_tests` commits everything
+this skill produces and refuses to lock around unrelated changes.
+
+**If the project has no `pipeline.yaml`,** run `pipeline_init`. It writes
+the config from a commented example, copies the guard hook that keeps
+workers away from the tests into `.pipeline/bin/`, wires it into
+`.claude/settings.json`, and commits those. Then show your human partner
+`test_cmd` and `setup_cmd` and confirm them: they are the one thing in this
+skill a script cannot check for you, and every later verdict runs through
+them. After the lock the config can only change through `unlock_tests`,
+which needs a human at a terminal.
+
+## Wave 0: Write It Whole
+
+Wave 0 is the ground the other waves stand on — interfaces, types, schemas,
+package `__init__.py` files, `pyproject.toml` and other dependency manifests.
+Write it completely, with its tests, and make those tests pass. It does not
+go through workers: every later task consumes it, so it is where a strong
+model's care pays off most, and workers are not allowed to touch shared
+files at all. If the project needs a new dependency, add it here and make
+sure `setup_cmd` installs it — workers can't.
+
+## Waves 1+: Tests and Stubs Only
+
+For each task, write its tests into exactly the files its `tests` lists,
+from the spec and the plan's test steps. Then add stubs in the task's own
+`files` so the tests import: the real signatures, bodies that
+`raise NotImplementedError`. Stubs carry no logic, not even the easy part —
+a stub that already returns the right answer for one case turns that
+case's test green and leaves nothing for the worker to prove.
+
+The stub's exception is how `verify_red` tells "not implemented yet" from
+"this test is broken": a red test must fail with one of `red_exceptions`.
+A failure with anything else — `ImportError`, `TypeError` from a wrong
+signature, `AttributeError` from a typo — means the test would stay red
+however good the implementation, and a worker would burn its iterations
+against it.
+
+What makes a test hold up against a worker optimizing for green, beyond
+superpowers:test-driven-development's `writing-good-tests.md`:
+
+- **Several inputs per behavior,** with hand-derived expected values. One
+  input invites `return 7`; three different ones need the real logic.
+- **The exact exception type** in `pytest.raises(CalcError)`.
+  `pytest.raises(Exception)` is satisfied by the stub's
+  `NotImplementedError` — `verify_red` will catch it as green, but it is
+  cheaper not to write it.
+- **The spec's boundary values** and the plan's Review Focus inputs: empty,
+  zero, negative, huge, malformed. Workers won't add cases nobody asked for.
+- **Behavior through the public interface,** not internals the worker is
+  free to shape differently, and no mocks of the unit under test.
+- **Independent of order and names:** no test that passes only after
+  another ran, nothing keyed on a test's name.
+
+## Prove Red, Then Lock
+
+```bash
+verify_red <plan.json>
+```
+
+It runs every test and exits 1 with a list of problems if any wave 1+ test
+passes or is skipped, fails with an exception outside `red_exceptions`,
+errors during collection, or if a task has no collected tests; wave 0 tests
+must pass. Fix the test (or the stub) the line points at and run it again
+until it exits 0. When a test is green against a stub, the test doesn't
+constrain the behavior — tighten it rather than weakening the stub.
+
+```bash
+lock_tests <plan.json>
+```
+
+It records the sha256 of every test file and protected file in
+`.tests.lock`, commits that with the tests, stubs, wave 0 and
+`pipeline.yaml`, and tags the commit `tests-locked`. From here
+`check_lock` compares any branch against that tag, and the orchestrator
+rejects a branch that changed, added or removed a test.
+
+If a test turns out wrong after the lock, don't work around it. Tell your
+human partner which test and why; only they can run `unlock_tests` (it
+insists on a person at a terminal), and after the fix the tests are locked
+again. Keeping that decision with a human is what makes the lock worth
+anything: a model that can unlock its own tests can always make them pass.
+
+## Hand Off
+
+Report in a few lines: tests per task (the `lock_tests` summary), what wave
+0 delivered, and anything in the spec you could not pin with a test — those
+are the places a worker's result needs a human look. Then use
+superpowers:orchestrate.

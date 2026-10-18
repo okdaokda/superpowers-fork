@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Prepare the current repository for the TDD pipeline: pipeline.yaml from the
+# example, .pipeline/bin/guard_hook, the PreToolUse hook in .claude/settings.json,
+# .gitignore entries, and a commit of the hook, settings and .gitignore.
+# Idempotent; refuses once the tests are locked.
+#
+# Usage: pipeline_init
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" pipeline_init "$@"

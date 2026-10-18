@@ -39,8 +39,26 @@ def cmd_plan_check(args: list[str]) -> int:
     return 0
 
 
+def cmd_pipeline_init(args: list[str]) -> int:
+    from . import init as init_mod
+
+    if args:
+        _err("usage: pipeline_init")
+        return 2
+    root = config_mod.repo_root()
+    try:
+        lines = init_mod.run(root)
+    except init_mod.InitError as e:
+        _err(f"pipeline_init: {e}")
+        return 2
+    for line in lines:
+        print(line)
+    return 0
+
+
 COMMANDS = {
     "plan_check": cmd_plan_check,
+    "pipeline_init": cmd_pipeline_init,
 }
 
 

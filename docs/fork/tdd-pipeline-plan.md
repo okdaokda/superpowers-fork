@@ -247,10 +247,16 @@ Python 3.11+, stdlib + PyYAML. Обёртки на bash в стиле Superpower
   (`superpowers@superpowers-fork`, грузится из `~/Dev/superpowers-fork`), официальный выключен.
 - [x] **Этап 1. PLAN.json в writing-plans** — раздел «Machine-Readable Plan», пункт 4
   self-review (`plan_check`), третий вариант исполнения «TDD pipeline»; `plan_check`
-  с тестами в `tests/claude-code/test-tdd-pipeline-scripts.sh`. Коммит — следующий после `8748aab`.
-- [ ] Этап 2. Скилл write-tests (+ pipeline_init)
+  с тестами в `tests/claude-code/test-tdd-pipeline-scripts.sh` — `4f6e098`.
+- [x] **Этап 2. Скилл write-tests + pipeline_init** — `skills/write-tests/SKILL.md`,
+  `pipeline_init`, шаблон `skills/orchestrate/pipeline.example.yaml`. Сюда же перенесён
+  `guard_hook` из этапа 4: pipeline_init копирует его в проект, поэтому он нужен раньше.
+  pipeline_init коммитит и `.claude/settings.json`, иначе в worktree воркера не будет хука.
+  Плейсхолдер `{root}` в `test_cmd`/`setup_cmd` — главный чекаут, чтобы worktree брали его venv.
+  Тесты: 15 на pipeline_init, 20 на guard_hook (в т.ч. под системным Python 3.9).
+  Хеш — в записи этапа 3.
 - [ ] Этап 3. Скрипты verify_red, lock_tests, check_lock, final_verify, unlock_tests
-- [ ] Этап 4. Защита тестов (guard_hook)
+- [ ] Этап 4. Защита тестов: guard_hook в связке с оркестратором и реальным `claude -p`
 - [ ] Этап 5. Скилл orchestrate + оркестратор
 - [ ] Этап 6. Финал: final_verify, ревью хаков, README
 - [ ] Проверка: тесты скриптов полностью + демо-калькулятор

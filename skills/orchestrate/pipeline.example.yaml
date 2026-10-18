@@ -1,0 +1,83 @@
+# TDD pipeline settings for this project (superpowers: write-tests, orchestrate).
+# Every key is optional; the values shown are the defaults unless noted.
+# This file is locked together with the tests: after lock_tests, changing it
+# needs unlock_tests (run by a human in a terminal).
+
+# --- Running tests -----------------------------------------------------------
+runner: pytest
+# {tests} expands to the selected test files (empty = whole suite).
+# {root} is the main checkout, so worktrees can use its virtualenv:
+#   test_cmd: "{root}/.venv/bin/python -m pytest -q {tests}"
+# Keep `python -m pytest`: it puts the worktree first on sys.path, so a
+# worktree tests its own code even when the package is installed editable.
+test_cmd: "python -m pytest -q {tests}"
+test_dirs: ["tests/"]
+# A new file matching these anywhere counts as an added test (lock violation).
+test_patterns: ["test_*.py", "*_test.py", "conftest.py"]
+# Exceptions a not-yet-implemented stub may fail with. Any other failure of a
+# red test means the test is broken, not merely waiting for code.
+red_exceptions: ["NotImplementedError"]
+
+# Files that steer how tests run or are judged; hashed into the lock and closed
+# to workers. A pattern without "/" matches the file name at any depth.
+protected:
+  - conftest.py
+  - pytest.ini
+  - tox.ini
+  - pipeline.yaml
+  - .tests.lock
+  - .claude/settings.json
+  - .pipeline/bin/guard_hook
+
+# Files only wave 0 may own: workers never edit them or add dependencies.
+shared_files:
+  - __init__.py
+  - pyproject.toml
+  - setup.py
+  - setup.cfg
+  - requirements*.txt
+  - Pipfile
+  - Pipfile.lock
+  - poetry.lock
+  - uv.lock
+  - package.json
+  - package-lock.json
+  - pnpm-lock.yaml
+  - yarn.lock
+  - go.mod
+  - go.sum
+  - Cargo.toml
+  - Cargo.lock
+
+# --- Worktrees -----------------------------------------------------------------
+main_branch: main
+worktrees_dir: .worktrees
+# Runs once in each fresh worktree before its first test run. {root}, {worktree}
+# and {id} are available. Example: "uv sync --frozen" or "npm ci".
+setup_cmd: ""
+# Per-worktree environment so parallel test runs don't collide. {port} is
+# port_base + the task's slot; {id} is the task id; {worktree} its path.
+port_base: 8100
+env: {}
+#  PORT: "{port}"
+#  DATABASE_URL: "sqlite:///{worktree}/.pipeline-{id}.sqlite3"
+
+# --- Workers -------------------------------------------------------------------
+parallel: 2
+max_iterations: 5
+# After this many resumed iterations a worker starts a fresh session with a
+# short digest of what was tried, so stale failure logs don't crowd it.
+fresh_session_every: 3
+log_tail_lines: 80
+worker_model: sonnet
+# A task still red after max_iterations gets one more round on this model.
+escalation_model: opus
+escalation_iterations: 3
+worker_timeout: 1800 # seconds per worker call
+test_timeout: 600 # seconds per test run
+# Rate-limit / overload responses: wait and retry, never count as a failure.
+rate_limit_backoff: [60, 120, 300, 600]
+rate_limit_max_wait: 3600 # total; beyond this the run pauses (resumable)
+worker_allowed_tools: ["Read", "Edit", "Write", "Glob", "Grep", "LS"]
+# worker_cmd replaces `claude -p` entirely (the pipeline's own tests use it).
+worker_cmd: null
