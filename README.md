@@ -226,13 +226,18 @@ behind checks a script decides by exit code.
 
 ```
 writing-plans ─► plan.md + plan.json (tasks: id, desc, tests, files, wave)
-write-tests   ─► wave 0 written whole · tests + stubs for waves 1+ ·
-                 verify_red · lock_tests  → commit tagged tests-locked
+write-tests   ─► reads .pipeline/test-lessons.md · wave 0 written whole ·
+                 tests + stubs for waves 1+ · verify_red · draft_check (tests
+                 pass on a draft written without them) · lock_tests
+                 → commit tagged tests-locked
 orchestrate   ─► per wave: worktree task/<id> → claude -p (sonnet) until the
                  task's tests pass → escalate to opus → merge one by one:
                  lock pin · check_lock · scope · merge --no-ff · regression
+                 · stuck on a blamed test → independent draft → test fixer
+                 (opus) → script checks → relock → task again
 finish        ─► final_verify · hack_scan · hack review on the strongest model
-                 · fixes as "fix" tasks · close_pipeline → tests-archive/<plan>
+                 · LIKELY findings as "fix" tasks via lock_fix_tasks (≤ 2
+                 rounds) · close_pipeline → tests-archive/<plan>
 ```
 
 ### Connecting a new project
@@ -256,19 +261,31 @@ in the project's environment, and the `claude` CLI logged in.
    - `setup_cmd` — anything a fresh worktree needs before tests run;
    - `env` — per-task ports and database URLs (`{port}`, `{id}`) if tests
      start servers or touch a database.
-3. write-tests then writes wave 0 and the tests, runs `verify_red` until it
-   passes and `lock_tests`. From here the tests, `pipeline.yaml`, the plan
-   and the hook are locked; only `unlock_tests`, run by a person in a
-   terminal, opens them again.
+3. write-tests then writes wave 0 and the tests (after reading
+   `.pipeline/test-lessons.md`), runs `verify_red` until it passes,
+   `draft_check` until it passes — Sonnet implements each task from the spec
+   in a copy of the project without tests and without `.git`, and the tests
+   must pass on it — then `lock_tests`. From here the tests,
+   `pipeline.yaml`, the plan and the hook are locked; they change only
+   through the pipeline's own relocks (below) or `unlock_tests`, run by a
+   person in a terminal.
 4. **orchestrate** runs in the background and writes `.pipeline/report.json`
    (status, iterations, tokens, cost per task) and `.pipeline/logs/<id>/`.
-   A rerun resumes: merged tasks are skipped.
-5. On exit 0: `final_verify`, `hack_scan`, and the hack review.
-6. Fixes after the review go through the pipeline too: unlock, a failing
-   test, a `"fix": true` task in a new last wave, lock, orchestrate. While
-   the pipeline is open, `final_verify` fails on any code commit to main
-   that isn't a recorded task merge — docs-only commits (`non_code_files`)
-   and commits a person accepts with `approve_commit` excepted.
+   A rerun resumes: merged tasks are skipped. A task stuck on a test the
+   strong model blames is checked on an independent draft; if the draft
+   fails too, a test fixer may repair the test, the script checks the repair
+   (test files only, still red on the stub, no other test broken, no test
+   removed), relocks — the old lock kept as `tests-superseded/<sha>` — and
+   reruns the task. At most `max_test_fixes` rounds per task.
+5. On exit 0: `final_verify`, `hack_scan`, and the hack review, which also
+   reviews every test repair.
+6. Fixes after the review go through the pipeline too: a failing test per
+   LIKELY finding, `"fix": true` tasks in a new last wave, `draft_check`,
+   `lock_fix_tasks` (no unlock: it only accepts additions), orchestrate. At
+   most `max_fix_rounds` rounds. While the pipeline is open, `final_verify`
+   fails on any code commit to main that isn't a recorded task merge —
+   docs-only commits (`non_code_files`) and commits a person accepts with
+   `approve_commit` excepted.
 7. `close_pipeline`: final_verify once more, then the lock is archived as
    `tests-archive/<plan>` and `tests-locked` removed. The next feature locks
    afresh.
@@ -281,7 +298,9 @@ project root:
 | `plan_check PLAN` | validate plan.json: overlaps in a wave, tests as files, shared files outside wave 0 | 0 / 1 |
 | `pipeline_init` | prepare the project (see step 2) | 0 / 2 |
 | `verify_red PLAN` | wave 0 green, every later test red from a stub | 0 / 1 |
-| `lock_tests PLAN` | verify_red, then hash, commit, tag `tests-locked` | 0 / 1 |
+| `draft_check PLAN [--rerun] \| --clean` | tests pass on a draft written from the spec without them | 0 / 1 |
+| `lock_tests PLAN` | verify_red and a passed draft_check, then hash, commit, tag `tests-locked` | 0 / 1 |
+| `lock_fix_tasks PLAN` | after the final step: add fix tasks and relock, no terminal needed | 0 / 1 / 3 |
 | `check_lock [--ref R]` | R against the tag: modified / added / deleted tests | 0 / 1 / 3 |
 | `orchestrate` | run the waves | 0 done, 1 stopped, 2 preflight, 3 paused |
 | `final_verify` | check_lock on main, no code commits past the pipeline, full suite, no worktrees | 0 / 1 / 3 closed |
@@ -299,10 +318,14 @@ tag is pinned at the start of a run, and the plan's hash is in the lock. The
 deny rules on `git tag -d tests-locked` and the terminal check in
 `unlock_tests` stop the obvious commands from the main session, not a
 determined one — the pinned tag and `check_lock` are what catch that.
+The pipeline's own relocks (a repaired test, fix tasks) move the tag from
+the scripts, and the orchestrator re-pins it; any other move still aborts
+the run. Sessions can't read the main checkout's `.pipeline/logs`, where
+the independent drafts are kept.
 
 Tests for the pipeline itself: `tests/claude-code/test-tdd-pipeline-scripts.sh`
-(no LLM; a scripted fake worker) and `test-tdd-guard-live.sh` (a few cents of
-real `claude -p`; part of `--integration`).
+(no LLM; a scripted fake worker), `test-tdd-guard-live.sh` and
+`test-tdd-testfix-live.sh` (real `claude -p`; part of `--integration`).
 
 ## What's Inside
 

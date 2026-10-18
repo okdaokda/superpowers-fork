@@ -652,7 +652,8 @@ class Orchestrator:
             gitutil.git(wt, "commit", "-q", "--no-verify", "-m",
                         f"Test: Task {tid}: test repaired by the pipeline (round {rnd}, {ans.kind}) — {ans.what[:120]}")
             gitutil.git(self.root, "merge", "-q", "--ff-only", f"testfix/{tid}")
-            lessons.append(self.root, title=ans.what[:80] or f"Test of task {tid}", task=tid, what=ans.why,
+            lessons.append(self.root, title=f"{', '.join(files)}: {ans.kind} repair", task=tid,
+                           what=f"{ans.why} Repair: {ans.what}",
                            rule=ans.lesson, source=f"test fix round {rnd} by the orchestrator ({ans.kind})")
             gitutil.git(self.root, "add", "--", lessons.LESSONS_REL)
             gitutil.git(self.root, "commit", "-q", "--no-verify", "-m",

@@ -84,6 +84,7 @@ tests=(
 integration_tests=(
     "test-subagent-driven-development-integration.sh"
     "test-tdd-guard-live.sh"
+    "test-tdd-testfix-live.sh"
 )
 
 # Add integration tests if requested
