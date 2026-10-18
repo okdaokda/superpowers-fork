@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Lock the tests: runs verify_red, refuses on failure or on unrelated uncommitted
+# changes, then writes .tests.lock (sha256 of every test and protected file's git
+# blob), commits it with the tests, stubs, wave 0 and pipeline.yaml, and tags the
+# commit tests-locked. Refuses if the tag already exists.
+#
+# Usage: lock_tests PLAN_JSON
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" lock_tests "$@"

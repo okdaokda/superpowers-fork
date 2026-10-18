@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Compare REF (default HEAD) with the tests-locked tag: exit 1 if a locked file
+# was modified or deleted, a test or protected file was added, or .tests.lock
+# itself changed. The manifest is read from the tag, never from REF.
+#
+# Usage: check_lock [--ref REF]
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" check_lock "$@"

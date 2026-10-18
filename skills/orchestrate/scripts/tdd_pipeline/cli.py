@@ -56,9 +56,110 @@ def cmd_pipeline_init(args: list[str]) -> int:
     return 0
 
 
+def _load_plan(root: Path, cfg, arg: str):
+    """(plan, repo-relative plan path) or raise PlanError."""
+    p = Path(arg)
+    abs_p = (p if p.is_absolute() else Path.cwd() / p).resolve()
+    try:
+        rel = abs_p.relative_to(root).as_posix()
+    except ValueError:
+        raise plan_mod.PlanError([f"{arg}: the plan must live inside the repository ({root})"])
+    return plan_mod.load(abs_p, root=root, shared_files=cfg["shared_files"]), rel
+
+
+def _print_plan_errors(cmd: str, e: plan_mod.PlanError) -> int:
+    print(f"{cmd}: the plan does not pass plan_check:")
+    for line in e.errors:
+        print(f"  - {line}")
+    return 1
+
+
+def cmd_verify_red(args: list[str]) -> int:
+    from .verify import verify_red
+
+    if len(args) != 1:
+        _err("usage: verify_red PLAN_JSON")
+        return 2
+    root = config_mod.repo_root()
+    cfg = config_mod.load(root)
+    try:
+        plan, _ = _load_plan(root, cfg, args[0])
+    except plan_mod.PlanError as e:
+        return _print_plan_errors("verify_red", e)
+    res = verify_red(root, cfg, plan)
+    for line in res.lines:
+        print(line)
+    if res.ok:
+        print("verify_red: ok — wave 0 green, every later test red from a stub")
+        return 0
+    print(f"verify_red: {len(res.violations)} problem(s):")
+    for v in res.violations:
+        print(f"  - {v}")
+    return 1
+
+
+def cmd_lock_tests(args: list[str]) -> int:
+    from . import lock
+
+    if len(args) != 1:
+        _err("usage: lock_tests PLAN_JSON")
+        return 2
+    root = config_mod.repo_root()
+    cfg = config_mod.load(root)
+    try:
+        plan, rel = _load_plan(root, cfg, args[0])
+    except plan_mod.PlanError as e:
+        return _print_plan_errors("lock_tests", e)
+    rc, lines = lock.lock_tests(root, cfg, plan, rel)
+    print("\n".join(lines))
+    return rc
+
+
+def cmd_check_lock(args: list[str]) -> int:
+    from . import lock
+
+    ref = "HEAD"
+    if args[:1] == ["--ref"] and len(args) == 2:
+        ref = args[1]
+    elif args:
+        _err("usage: check_lock [--ref REF]")
+        return 2
+    rc, lines = lock.check_lock(config_mod.repo_root(), ref)
+    print("\n".join(lines))
+    return rc
+
+
+def cmd_final_verify(args: list[str]) -> int:
+    from .final import final_verify
+
+    if args:
+        _err("usage: final_verify")
+        return 2
+    root = config_mod.repo_root()
+    rc, lines = final_verify(root, config_mod.load(root))
+    print("\n".join(lines))
+    return rc
+
+
+def cmd_unlock_tests(args: list[str]) -> int:
+    from . import lock
+
+    if args:
+        _err("usage: unlock_tests")
+        return 2
+    rc, lines = lock.unlock_tests(config_mod.repo_root())
+    print("\n".join(lines))
+    return rc
+
+
 COMMANDS = {
     "plan_check": cmd_plan_check,
     "pipeline_init": cmd_pipeline_init,
+    "verify_red": cmd_verify_red,
+    "lock_tests": cmd_lock_tests,
+    "check_lock": cmd_check_lock,
+    "final_verify": cmd_final_verify,
+    "unlock_tests": cmd_unlock_tests,
 }
 
 

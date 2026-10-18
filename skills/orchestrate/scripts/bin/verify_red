@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Prove the plan's tests are red for the right reason before they are locked:
+# wave 0 tests pass; every wave 1+ test fails with one of red_exceptions (a stub's
+# NotImplementedError); none pass, skip, or fail for another reason; every test
+# file imports and contributes tests; existing tests outside the plan pass.
+# Exit 0 ok, 1 with the list of problems.
+#
+# Usage: verify_red PLAN_JSON
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" verify_red "$@"

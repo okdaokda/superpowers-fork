@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# End-of-pipeline gate: check_lock on the main branch, the full test suite in
+# the main checkout, and no worktrees left. Runs all three; exit 1 if any fails.
+#
+# Usage: final_verify
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" final_verify "$@"

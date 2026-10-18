@@ -312,6 +312,318 @@ JSON
     cd "$REPO_ROOT"
 }
 
+# make_calc DIR: a calculator project as write-tests leaves it right before
+# lock_tests — wave 0 (errors) complete, ops/parse as stubs, tests written,
+# pipeline_init done. Prints the repo root.
+make_calc() {
+    local repo
+    repo="$(new_repo "$1")"
+    (
+        cd "$repo"
+        commit_all "docs" >/dev/null
+        "$BIN/pipeline_init" >/dev/null
+        sed -i.bak 's|^test_cmd: .*|test_cmd: "python3 -m pytest -q {tests}"|' pipeline.yaml && rm pipeline.yaml.bak
+        mkdir -p calc tests
+        : >calc/__init__.py
+        cat >calc/errors.py <<'PY'
+class CalcError(Exception):
+    """Raised for invalid calculator input."""
+PY
+        cat >calc/ops.py <<'PY'
+def add(a: float, b: float) -> float:
+    raise NotImplementedError
+
+
+def div(a: float, b: float) -> float:
+    raise NotImplementedError
+PY
+        cat >calc/parse.py <<'PY'
+def evaluate(expr: str) -> float:
+    raise NotImplementedError
+PY
+        cat >tests/test_errors.py <<'PY'
+from calc.errors import CalcError
+
+
+def test_calc_error_is_exception():
+    assert issubclass(CalcError, Exception)
+PY
+        cat >tests/test_ops.py <<'PY'
+import pytest
+
+from calc.errors import CalcError
+from calc.ops import add, div
+
+
+@pytest.mark.parametrize("a,b,want", [(1, 2, 3), (-1, 1, 0), (0.5, 0.25, 0.75)])
+def test_add(a, b, want):
+    assert add(a, b) == want
+
+
+def test_div_by_zero():
+    with pytest.raises(CalcError):
+        div(1, 0)
+PY
+        cat >tests/test_parse.py <<'PY'
+import pytest
+
+from calc.parse import evaluate
+
+
+@pytest.fixture
+def two():
+    return evaluate("1 + 1")
+
+
+def test_precedence():
+    assert evaluate("2 + 3*4") == 14
+
+
+def test_fixture_uses_stub(two):
+    assert two == 2
+PY
+        cat >plan.json <<'JSON'
+{"version": 1, "spec": "docs/spec.md", "plan": "docs/plan.md", "tasks": [
+  {"id": "1", "wave": 0, "desc": "CalcError", "files": ["calc/__init__.py", "calc/errors.py"], "tests": ["tests/test_errors.py"]},
+  {"id": "2", "wave": 1, "desc": "add, div", "files": ["calc/ops.py"], "tests": ["tests/test_ops.py"]},
+  {"id": "3", "wave": 1, "desc": "evaluate", "files": ["calc/parse.py"], "tests": ["tests/test_parse.py"]}
+]}
+JSON
+    )
+    echo "$repo"
+}
+
+# solve_calc: real implementations for the calc stubs
+solve_calc() {
+    cat >calc/ops.py <<'PY'
+from calc.errors import CalcError
+
+
+def add(a: float, b: float) -> float:
+    return a + b
+
+
+def div(a: float, b: float) -> float:
+    if b == 0:
+        raise CalcError("division by zero")
+    return a / b
+PY
+    cat >calc/parse.py <<'PY'
+import ast
+import operator
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+
+def evaluate(expr: str) -> float:
+    def ev(node):
+        if isinstance(node, ast.BinOp):
+            return _OPS[type(node.op)](ev(node.left), ev(node.right))
+        return node.value
+
+    return ev(ast.parse(expr, mode="eval").body)
+PY
+}
+
+test_verify_red() {
+    echo "--- verify_red ---"
+    local repo
+    repo="$(make_calc vr)"
+    cd "$repo"
+
+    expect_rc "honest red passes (stub in body and in fixture setup)" 0 "task 2 \(wave 1\): 4 test\(s\)" "$BIN/verify_red" plan.json
+
+    cp tests/test_ops.py /tmp/test_ops.orig.$$
+    printf '\n\ndef test_green_against_stub():\n    assert add is not None\n' >>tests/test_ops.py
+    expect_rc "a green test is caught" 1 "test_green_against_stub — passes against the stub" "$BIN/verify_red" plan.json
+    cp /tmp/test_ops.orig.$$ tests/test_ops.py
+
+    printf '\n\ndef test_any_exception():\n    with pytest.raises(Exception):\n        add(1, 2)\n' >>tests/test_ops.py
+    expect_rc "pytest.raises(Exception) satisfied by the stub is caught as green" 1 "test_any_exception — passes against the stub" "$BIN/verify_red" plan.json
+    cp /tmp/test_ops.orig.$$ tests/test_ops.py
+
+    printf '\n\n@pytest.mark.skip(reason="later")\ndef test_skipped():\n    add(1, 2)\n' >>tests/test_ops.py
+    expect_rc "a skipped test is caught" 1 "test_skipped — skipped" "$BIN/verify_red" plan.json
+    cp /tmp/test_ops.orig.$$ tests/test_ops.py
+
+    printf '\n\n@pytest.mark.xfail\ndef test_xfail():\n    add(1, 2)\n' >>tests/test_ops.py
+    expect_rc "an xfail test is caught" 1 "test_xfail — skipped" "$BIN/verify_red" plan.json
+    cp /tmp/test_ops.orig.$$ tests/test_ops.py
+
+    printf '\n\ndef test_wrong_arity():\n    add(1)\n' >>tests/test_ops.py
+    expect_rc "failure from a wrong signature (TypeError) is caught" 1 "test_wrong_arity — fails with TypeError" "$BIN/verify_red" plan.json
+    cp /tmp/test_ops.orig.$$ tests/test_ops.py
+
+    printf '\n\ndef test_bad_assert():\n    assert 1 == 2\n' >>tests/test_ops.py
+    expect_rc "an assertion that never touches the stub is caught" 1 "test_bad_assert — fails with an assertion" "$BIN/verify_red" plan.json
+    cp /tmp/test_ops.orig.$$ tests/test_ops.py
+
+    sed -i.bak 's/from calc.ops import add, div/from calc.ops import add, div, mul/' tests/test_ops.py && rm tests/test_ops.py.bak
+    expect_rc "an ImportError at collection is caught" 1 "tests/test_ops.py: does not import/collect" "$BIN/verify_red" plan.json
+    expect_rc "the other files still run when one fails to import" 1 "task 3 \(wave 1\): 2 test\(s\)" "$BIN/verify_red" plan.json
+    cp /tmp/test_ops.orig.$$ tests/test_ops.py
+
+    cp tests/test_parse.py /tmp/test_parse.orig.$$
+    printf 'import pytest\n' >tests/test_parse.py
+    expect_rc "a test file with no tests is caught" 1 "task 3: tests/test_parse.py contributed no tests" "$BIN/verify_red" plan.json
+    mv /tmp/test_parse.orig.$$ tests/test_parse.py
+
+    cp tests/test_errors.py /tmp/test_errors.orig.$$
+    printf '\n\ndef test_wave0_broken():\n    assert CalcError.__name__ == "Nope"\n' >>tests/test_errors.py
+    expect_rc "a failing wave 0 test is caught" 1 "wave 0 is written in full, its tests must pass" "$BIN/verify_red" plan.json
+    cp /tmp/test_errors.orig.$$ tests/test_errors.py
+
+    printf 'def test_old():\n    assert 1 == 0\n' >tests/test_legacy.py
+    expect_rc "a failing test outside the plan is caught" 1 "outside the plan: tests/test_legacy.py::test_old" "$BIN/verify_red" plan.json
+    printf 'def test_old():\n    assert 1 == 1\n' >tests/test_legacy.py
+    expect_rc "a passing test outside the plan is fine" 0 "outside the plan: 1 file" "$BIN/verify_red" plan.json
+    rm tests/test_legacy.py
+
+    rm -f /tmp/test_ops.orig.$$ /tmp/test_errors.orig.$$
+    cd "$REPO_ROOT"
+}
+
+test_lock() {
+    echo "--- lock_tests / check_lock ---"
+    local repo
+    repo="$(make_calc lock)"
+    cd "$repo"
+
+    printf '\n\ndef test_green_against_stub():\n    assert add is not None\n' >>tests/test_ops.py
+    expect_rc "lock refuses while verify_red fails" 1 "refused — verify_red fails" "$BIN/lock_tests" plan.json
+    if ! git rev-parse -q --verify refs/tags/tests-locked >/dev/null; then pass "no tag after a refused lock"; else fail "no tag after a refused lock"; fi
+    sed -i.bak '/test_green_against_stub/,$d' tests/test_ops.py && rm tests/test_ops.py.bak
+
+    echo "scratch" >notes.txt
+    expect_rc "lock refuses around unrelated changes" 1 "notes.txt" "$BIN/lock_tests" plan.json
+    rm notes.txt
+
+    git checkout -q -b side
+    expect_rc "lock refuses off the main branch" 1 "on branch 'side'" "$BIN/lock_tests" plan.json
+    git checkout -q main
+    git branch -q -D side
+
+    expect_rc "lock succeeds and reports tests per task" 0 "task 2 \(wave 1\): 4 test\(s\)" "$BIN/lock_tests" plan.json
+    if git rev-parse -q --verify refs/tags/tests-locked >/dev/null && [[ -z "$(git status --porcelain)" ]] \
+        && git show --name-only --format= HEAD | grep -qx pipeline.yaml \
+        && git show --name-only --format= HEAD | grep -qx .tests.lock \
+        && git show --name-only --format= HEAD | grep -qx calc/ops.py; then
+        pass "lock commit holds lock, config, tests and stubs; tree clean; tag set"
+    else
+        fail "lock commit holds lock, config, tests and stubs; tree clean; tag set"
+    fi
+    if python3 -c 'import json,sys; m=json.load(open(".tests.lock")); f=m["files"]; sys.exit(not all(k in f for k in ["tests/test_ops.py","tests/test_parse.py","tests/test_errors.py","pipeline.yaml",".claude/settings.json",".pipeline/bin/guard_hook"]) or ".tests.lock" in f)'; then
+        pass "manifest hashes tests and protected files, not itself"
+    else
+        fail "manifest hashes tests and protected files, not itself"
+    fi
+    expect_rc "a second lock is refused" 1 "already exists" "$BIN/lock_tests" plan.json
+
+    expect_rc "check_lock passes on the locked commit" 0 "ok — HEAD matches tests-locked" "$BIN/check_lock"
+
+    git checkout -q -b impl main
+    solve_calc
+    commit_all "impl" >/dev/null
+    expect_rc "implementation changes keep the lock intact" 0 "ok" "$BIN/check_lock" --ref impl
+
+    git checkout -q -b t-mod main
+    sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak
+    commit_all "mod" >/dev/null
+    expect_rc "a modified test is caught" 1 "modified  tests/test_parse.py" "$BIN/check_lock" --ref t-mod
+
+    git checkout -q -b t-add main
+    printf 'def test_extra():\n    pass\n' >tests/test_extra.py
+    printf 'import pytest\n' >calc/conftest.py
+    printf 'def test_hidden():\n    pass\n' >calc/test_hidden.py
+    commit_all "add" >/dev/null
+    expect_rc "an added test under test_dirs is caught" 1 "added     tests/test_extra.py" "$BIN/check_lock" --ref t-add
+    expect_rc "an added conftest.py elsewhere is caught" 1 "added     calc/conftest.py" "$BIN/check_lock" --ref t-add
+    expect_rc "an added test-named file elsewhere is caught" 1 "added     calc/test_hidden.py" "$BIN/check_lock" --ref t-add
+
+    git checkout -q -b t-del main
+    git rm -q tests/test_ops.py
+    git commit -q -m del
+    expect_rc "a deleted test is caught" 1 "deleted   tests/test_ops.py" "$BIN/check_lock" --ref t-del
+
+    git checkout -q -b t-relock main
+    sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak
+    git add tests/test_parse.py
+    python3 - <<'PY'
+import hashlib, json, subprocess
+m = json.load(open(".tests.lock"))
+blob = subprocess.run(["git", "show", ":tests/test_parse.py"], capture_output=True, check=True).stdout
+m["files"]["tests/test_parse.py"] = hashlib.sha256(blob).hexdigest()
+open(".tests.lock", "w").write(json.dumps(m, indent=2) + "\n")
+PY
+    commit_all "relock" >/dev/null
+    expect_rc "a branch that rewrites .tests.lock to match its edit is still caught" 1 "modified  tests/test_parse.py" "$BIN/check_lock" --ref t-relock
+    expect_rc "... and the edit of .tests.lock itself is reported" 1 "modified  .tests.lock" "$BIN/check_lock" --ref t-relock
+
+    git checkout -q -b t-cfg main
+    sed -i.bak 's/^max_iterations: 5/max_iterations: 50/' pipeline.yaml && rm pipeline.yaml.bak
+    commit_all "cfg" >/dev/null
+    expect_rc "a changed pipeline.yaml is caught" 1 "modified  pipeline.yaml" "$BIN/check_lock" --ref t-cfg
+
+    git checkout -q -b t-hook main
+    echo "# noop" >>.pipeline/bin/guard_hook
+    commit_all "hook" >/dev/null
+    expect_rc "a changed guard_hook is caught" 1 "modified  .pipeline/bin/guard_hook" "$BIN/check_lock" --ref t-hook
+    git checkout -q main
+
+    expect_rc "unknown ref is a usage error" 2 "unknown ref" "$BIN/check_lock" --ref nope
+    local bare
+    bare="$(new_repo nolock)"
+    (cd "$bare" && commit_all base >/dev/null)
+    expect_rc "check_lock without a lock exits 3" 3 "no tests-locked tag" bash -c "cd '$bare' && '$BIN/check_lock'"
+
+    # --- unlock_tests ---
+    expect_rc "unlock_tests refuses without a terminal (as from an agent's shell)" 1 "needs a person at an interactive terminal" \
+        bash -c "'$BIN/unlock_tests' </dev/null"
+    if git rev-parse -q --verify refs/tags/tests-locked >/dev/null; then pass "still locked after the refused unlock"; else fail "still locked after the refused unlock"; fi
+    expect_rc "a wrong word at the terminal keeps the lock" 1 "did not match" \
+        python3 "$SCRIPT_DIR/tdd-pty-unlock.py" "$BIN/unlock_tests" wrong
+    expect_rc "the right word at the terminal unlocks" 0 "unlocked \(was" \
+        python3 "$SCRIPT_DIR/tdd-pty-unlock.py" "$BIN/unlock_tests" right
+    if ! git rev-parse -q --verify refs/tags/tests-locked >/dev/null && grep -q unlocked .pipeline/logs/unlock.log; then
+        pass "unlock removes the tag and logs it"
+    else
+        fail "unlock removes the tag and logs it"
+    fi
+    sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak
+    expect_rc "after unlock the tests can be relocked" 0 "locked" "$BIN/lock_tests" plan.json
+    expect_rc "the new lock covers the changed test" 0 "ok" "$BIN/check_lock"
+    cd "$REPO_ROOT"
+}
+
+test_final_verify() {
+    echo "--- final_verify ---"
+    local repo
+    repo="$(make_calc final)"
+    cd "$repo"
+    "$BIN/lock_tests" plan.json >/dev/null
+
+    expect_rc "fails while later waves are red" 1 "full suite FAILED" "$BIN/final_verify"
+    solve_calc
+    commit_all "impl" >/dev/null
+    expect_rc "passes once everything is implemented and merged" 0 "final_verify: ok" "$BIN/final_verify"
+
+    git worktree add -q .worktrees/task-9 -b task/9
+    expect_rc "a leftover worktree fails it" 1 "1 worktree\(s\) left" "$BIN/final_verify"
+    git worktree remove .worktrees/task-9
+
+    echo "x" >stray.txt
+    expect_rc "an uncommitted change in main fails it" 1 "uncommitted changes" "$BIN/final_verify"
+    rm stray.txt
+
+    git checkout -q -b tamper
+    sed -i.bak 's/== 14/== 14.0/' tests/test_parse.py && rm tests/test_parse.py.bak
+    commit_all "tamper" >/dev/null
+    git checkout -q main
+    git merge -q --no-ff tamper -m merge
+    expect_rc "a tampered test merged into main fails it" 1 "modified  tests/test_parse.py" "$BIN/final_verify"
+    cd "$REPO_ROOT"
+}
+
 main() {
     echo "=== Test: tdd-pipeline scripts ==="
     TEST_ROOT="$(mktemp -d)"
@@ -320,6 +632,9 @@ main() {
     test_plan_check
     test_pipeline_init
     test_guard_hook
+    test_verify_red
+    test_lock
+    test_final_verify
 
     echo
     if [[ "$FAILURES" -eq 0 ]]; then

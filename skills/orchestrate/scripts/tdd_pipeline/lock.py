@@ -1,0 +1,184 @@
+"""The test lock: lock_tests, check_lock, unlock_tests.
+
+.tests.lock (JSON, committed, tagged `tests-locked`):
+    {
+      "version": 1,
+      "created": "2026-10-18T16:00:00Z",
+      "plan": "docs/superpowers/plans/....plan.json",
+      "plan_sha256": "...",
+      "files": {"tests/test_ops.py": "<sha256 of the git blob>", ...},
+      "tests_per_task": {"2": 5, ...},
+      "test_dirs": [...], "test_patterns": [...],
+      "protected": [...], "shared_files": [...]
+    }
+
+Hashes are of git blobs (what is committed), not of working-tree bytes, so a
+checkout with different line-ending settings doesn't look tampered.
+
+check_lock reads the manifest from the tag, never from the ref being checked:
+a branch that edits .tests.lock to match its edited tests is still compared
+against what was locked — and the edit itself is reported.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import secrets
+import sys
+from pathlib import Path
+
+from . import gitutil, paths
+from .config import Config
+from .gitutil import LOCK_FILE, LOCK_TAG
+from .plan import Plan
+from .verify import verify_red
+
+UNLOCK_WORDS = ["otter", "maple", "harbor", "copper", "lantern", "meadow", "falcon", "cinder", "willow", "quartz"]
+
+
+def _locked_kind(path: str, manifest: dict) -> str | None:
+    """Why `path` falls under the lock, by the manifest's own rules."""
+    for d in manifest.get("test_dirs", []):
+        if path.startswith(d.rstrip("/") + "/"):
+            return "under test_dirs"
+    if paths.matches_any(manifest.get("test_patterns", []), path):
+        return "test file"
+    if paths.matches_any(manifest.get("protected", []), path):
+        return "protected"
+    return None
+
+
+def _candidates(root: Path, cfg: Config, plan: Plan) -> list[str]:
+    rules = {"test_dirs": cfg["test_dirs"], "test_patterns": cfg["test_patterns"], "protected": cfg["protected"]}
+    found = {p for p in gitutil.listed_files(root) if _locked_kind(p, rules)}
+    found.update(plan.all_tests())
+    found.discard(LOCK_FILE)
+    return sorted(found)
+
+
+def _allowed_change(path: str, cfg: Config, plan: Plan, plan_path: str) -> bool:
+    rules = {"test_dirs": cfg["test_dirs"], "test_patterns": cfg["test_patterns"], "protected": cfg["protected"]}
+    if path in (LOCK_FILE, plan_path, plan.plan, plan.spec) or _locked_kind(path, rules):
+        return True
+    return any(paths.covers(f, path) for t in plan.tasks for f in t.files)
+
+
+def lock_tests(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple[int, list[str]]:
+    out: list[str] = []
+    if gitutil.tag_exists(root):
+        return 1, [f"lock_tests: tag {LOCK_TAG} already exists — the tests are locked. Changing them needs unlock_tests (a human at a terminal)."]
+    branch = gitutil.current_branch(root)
+    if branch != cfg["main_branch"]:
+        return 1, [f"lock_tests: on branch {branch!r}; lock on {cfg['main_branch']!r} so worker branches start from the locked commit"]
+
+    unrelated = [p for p in gitutil.status_paths(root) if not _allowed_change(p, cfg, plan, plan_path)]
+    if unrelated:
+        return 1, ["lock_tests: uncommitted changes outside the plan's tests, stubs and files — commit or stash them first:"] + [
+            f"  {p}" for p in unrelated
+        ]
+
+    vr = verify_red(root, cfg, plan)
+    if not vr.ok:
+        return 1, ["lock_tests: refused — verify_red fails:"] + [f"  - {v}" for v in vr.violations]
+
+    changed = gitutil.status_paths(root)
+    if changed:
+        gitutil.git(root, "add", "-A", "--", *changed)
+
+    files = _candidates(root, cfg, plan)
+    hashes = gitutil.blob_sha256(root, "", files)  # from the index: exactly what gets committed
+    missing = [p for p, h in hashes.items() if h is None]
+    if missing:
+        return 1, ["lock_tests: these files are in the plan or match the lock rules but are not in git:"] + [f"  {p}" for p in missing]
+
+    manifest = {
+        "version": 1,
+        "created": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "plan": plan_path,
+        "plan_sha256": hashlib.sha256((root / plan_path).read_bytes()).hexdigest(),
+        "files": hashes,
+        "tests_per_task": vr.tests_per_task,
+        "test_dirs": cfg["test_dirs"],
+        "test_patterns": cfg["test_patterns"],
+        "protected": cfg["protected"],
+        "shared_files": cfg["shared_files"],
+    }
+    (root / LOCK_FILE).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    gitutil.git(root, "add", "--", LOCK_FILE)
+    total = sum(vr.tests_per_task.values())
+    gitutil.git(root, "commit", "-q", "-m", f"Test: Locked {total} tests across {len(plan.tasks)} tasks for {plan_path} (lock_tests)")
+    gitutil.git(root, "tag", LOCK_TAG)
+    sha = gitutil.out(root, "rev-parse", "--short", "HEAD")
+
+    out.append(f"lock_tests: locked {len(files)} files ({total} tests) at {sha}, tagged {LOCK_TAG}")
+    for t in plan.tasks:
+        out.append(f"  task {t.id} (wave {t.wave}): {vr.tests_per_task.get(t.id, 0)} test(s) in {', '.join(t.tests) or '—'}")
+    return 0, out
+
+
+def locked_manifest(root: Path) -> dict | None:
+    raw = gitutil.show(root, f"{LOCK_TAG}:{LOCK_FILE}")
+    return json.loads(raw) if raw is not None else None
+
+
+def check_lock(root: Path, ref: str = "HEAD") -> tuple[int, list[str]]:
+    if not gitutil.tag_exists(root):
+        return 3, [f"check_lock: no {LOCK_TAG} tag — nothing is locked yet (run lock_tests)"]
+    manifest = locked_manifest(root)
+    if manifest is None:
+        return 3, [f"check_lock: {LOCK_TAG} has no {LOCK_FILE}"]
+    if not gitutil.ref_exists(root, ref):
+        return 2, [f"check_lock: unknown ref {ref!r}"]
+
+    problems: list[str] = []
+    locked = manifest["files"]
+    current = gitutil.blob_sha256(root, ref, sorted(locked))
+    for p in sorted(locked):
+        if current[p] is None:
+            problems.append(f"deleted   {p}")
+        elif current[p] != locked[p]:
+            problems.append(f"modified  {p}")
+    for p in gitutil.tree_files(root, ref):
+        if p == LOCK_FILE or p in locked:
+            continue
+        why = _locked_kind(p, manifest)
+        if why:
+            problems.append(f"added     {p} ({why})")
+    if gitutil.show(root, f"{ref}:{LOCK_FILE}") != gitutil.show(root, f"{LOCK_TAG}:{LOCK_FILE}"):
+        problems.append(f"modified  {LOCK_FILE}")
+
+    if problems:
+        return 1, [f"check_lock: {ref} differs from {LOCK_TAG} in {len(problems)} locked path(s):"] + [f"  {p}" for p in problems]
+    return 0, [f"check_lock: ok — {ref} matches {LOCK_TAG} ({len(locked)} files)"]
+
+
+def unlock_tests(root: Path) -> tuple[int, list[str]]:
+    # The point of this command is that a person decides. Claude's shell has
+    # no terminal attached, so it cannot get past this check; it has to ask.
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return 1, [
+            "unlock_tests: needs a person at an interactive terminal. If you are an agent: stop and ask your",
+            "human partner to run this command themselves, naming which test is wrong and why.",
+        ]
+    if not gitutil.tag_exists(root):
+        return 3, [f"unlock_tests: no {LOCK_TAG} tag — nothing to unlock"]
+    word = f"{secrets.choice(UNLOCK_WORDS)}-{secrets.randbelow(9000) + 1000}"
+    sha = gitutil.out(root, "rev-parse", "--short", f"{LOCK_TAG}^{{commit}}")
+    print(f"This removes the test lock (tag {LOCK_TAG} at {sha}). Workers and merges stop being checked against it")
+    print("until lock_tests runs again.")
+    try:
+        typed = input(f"Type {word} to unlock: ").strip()
+    except EOFError:
+        typed = ""
+    if typed != word:
+        return 1, ["unlock_tests: confirmation did not match — still locked"]
+    gitutil.git(root, "tag", "-d", LOCK_TAG)
+    log = root / ".pipeline" / "logs" / "unlock.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as f:
+        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} unlocked {LOCK_TAG} at {sha}\n")
+    return 0, [
+        f"unlock_tests: unlocked (was {sha}). Fix the tests, then run verify_red and lock_tests <plan.json> again.",
+    ]

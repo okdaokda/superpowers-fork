@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Remove the test lock (delete the tests-locked tag). Works only for a person at
+# an interactive terminal and asks them to type a random word; an agent's shell
+# has no terminal, so it can only ask its human partner to run this.
+#
+# Usage: unlock_tests
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" unlock_tests "$@"
