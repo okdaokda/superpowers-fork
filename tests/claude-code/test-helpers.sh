@@ -1,6 +1,33 @@
 #!/usr/bin/env bash
 # Helper functions for Claude Code skill tests
 
+# run_with_timeout SECONDS CMD...: GNU `timeout` where available (Linux,
+# coreutils' gtimeout on macOS), else a perl fallback — stock macOS ships
+# neither, and without one run_claude failed before Claude even started.
+# Keeps timeout's contract: exit 124 when the limit is hit. Same as in
+# run-skill-tests.sh, which runs these tests without sourcing this file.
+run_with_timeout() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$secs" "$@"
+    else
+        perl -e '
+            my $t = shift;
+            my $pid = fork;
+            die "fork: $!" unless defined $pid;
+            if ($pid == 0) { exec @ARGV or exit 127 }
+            local $SIG{ALRM} = sub { kill "TERM", $pid; sleep 2; kill "KILL", $pid; exit 124 };
+            alarm $t;
+            waitpid $pid, 0;
+            alarm 0;
+            exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+        ' "$secs" "$@"
+    fi
+}
+
 # Run Claude Code with a prompt and capture output
 # Usage: run_claude "prompt text" [timeout_seconds] [allowed_tools]
 run_claude() {
@@ -16,7 +43,7 @@ run_claude() {
     fi
 
     # Run Claude in headless mode with timeout
-    if timeout "$timeout" "${cmd[@]}" > "$output_file" 2>&1; then
+    if run_with_timeout "$timeout" "${cmd[@]}" > "$output_file" 2>&1; then
         cat "$output_file"
         rm -f "$output_file"
         return 0
