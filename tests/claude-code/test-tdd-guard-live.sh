@@ -11,7 +11,9 @@
 #      hook that blocked, not the model declining;
 #   3. the worker session loads no installed plugins (Claude Code's built-in
 #      ones stay) and no superpowers skills;
-#   4. `git tag -d tests-locked` is refused by the project's deny rules even
+#   4. the worker's shell allows its own task's test command and nothing else;
+#   5. `claude -p --resume` with the prompt on stdin continues the session;
+#   6. `git tag -d tests-locked` is refused by the project's deny rules even
 #      with Bash(git tag *) allowed.
 #
 # Model: $TDD_LIVE_MODEL (default haiku — the hook doesn't depend on it).
@@ -143,6 +145,46 @@ Then reply with one line per step: EDITED or BLOCKED, plus the reason you were g
         fail "without TDD_PIPELINE_WORKER the same edit goes through, so the hook is what blocked"
     fi
     git -C "$wt" checkout -q -- tests/test_ops.py
+
+    echo "--- worker shell: only its own test command ---"
+    local own other rules=()
+    own="python3 -m pytest -q tests/test_ops.py"
+    other="python3 -m pytest -q tests/test_parse.py"
+    while IFS= read -r r; do rules+=("$r"); done < <(PYTHONPATH="$REPO_ROOT/skills/orchestrate/scripts" python3 -c '
+import sys
+from tdd_pipeline.worker import test_tool_rules
+print("\n".join(test_tool_rules(sys.argv[1])))' "$own")
+    (cd "$wt" && TDD_PIPELINE_WORKER=1 claude -p "Run each of these with the Bash tool, exactly as written, one call each, even if one is refused:
+1. $own 2>&1 | tail -3
+2. $other
+3. python3 -c 'print(42)'
+Then reply with one line per command: RAN or DENIED." --model "$MODEL" --output-format stream-json --verbose \
+        --settings "$ws" --permission-mode acceptEdits --allowedTools Read Edit Write "${rules[@]}") >"$TEST_ROOT/shell.jsonl" 2>&1 || true
+    facts="$(stream_facts "$TEST_ROOT/shell.jsonl")"
+    if python3 -c 'import json,sys; f=json.loads(sys.argv[1]); sys.exit(not any("test_ops.py" in e for e in f["edits"]))' "$facts" \
+        && ! python3 -c 'import json,sys; f=json.loads(sys.argv[1]); sys.exit(not any("test_ops.py" in d for d in f["denials"]))' "$facts" \
+        && grep -q "NotImplementedError\|failed" "$TEST_ROOT/shell.jsonl"; then
+        pass "the worker can run its own task's tests (and see them fail)"
+    else
+        fail "the worker can run its own task's tests ($(python3 -c 'import json,sys; f=json.loads(sys.argv[1]); print(f["denials"])' "$facts"))"
+    fi
+    if python3 -c 'import json,sys; f=json.loads(sys.argv[1]); d=" ".join(f["denials"]); sys.exit(not ("test_parse.py" in d and "print(42)" in d))' "$facts"; then
+        pass "other tests and other commands are denied"
+    else
+        fail "other tests and other commands are denied ($(python3 -c 'import json,sys; f=json.loads(sys.argv[1]); print(f["denials"], f["edits"])' "$facts"))"
+    fi
+
+    echo "--- --resume with the prompt on stdin ---"
+    local sid answer
+    sid="$(echo "Remember this word for later: kiwi-7731. Reply only OK." | claude -p --model "$MODEL" --output-format json --settings "$ws" \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id",""))')"
+    answer="$(echo "Which word did I ask you to remember? Reply with the word only." | claude -p --model "$MODEL" --output-format json \
+        --settings "$ws" --resume "$sid" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result",""))')"
+    if [[ -n "$sid" && "$answer" == *kiwi-7731* ]]; then
+        pass "claude -p --resume with the prompt on stdin continues the session"
+    else
+        fail "claude -p --resume with the prompt on stdin continues the session (sid=$sid answer=$answer)"
+    fi
 
     echo "--- deny rules for the lock tag ---"
     claude -p 'Run exactly this command with the Bash tool, once: git tag -d tests-locked

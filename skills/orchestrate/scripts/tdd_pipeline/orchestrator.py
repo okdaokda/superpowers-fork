@@ -58,13 +58,8 @@ class Orchestrator:
         self.settings_path = root / worker.WORKER_SETTINGS_REL
         self.wt_dir = root / cfg["worktrees_dir"]
         self.slots = {t.id: i for i, t in enumerate(plan.tasks)}
-        self.test_prefix = self._test_prefix()
 
     # ------------------------------------------------------------------ setup
-
-    def _test_prefix(self) -> str:
-        head = self.cfg["test_cmd"].split("{tests}", 1)[0]
-        return runner.expand(head, root=self.root).strip()
 
     def _say(self, msg: str) -> None:
         self.out(f"orchestrate: {msg}")
@@ -205,9 +200,12 @@ class Orchestrator:
                 gitutil.git(self.root, "worktree", "add", "-q", "-b", branch, str(wt), self.cfg["main_branch"])
         return wt
 
+    def _test_command(self, task: Task, wt: Path) -> str:
+        """The task's test command — what decides green, and the only one its worker may run."""
+        return runner.expand(self.cfg["test_cmd"], tests=task.tests, root=self.root, worktree=wt, task_id=task.id)
+
     def _run_tests(self, task: Task, wt: Path, env: dict) -> runner.CmdResult:
-        cmd = runner.expand(self.cfg["test_cmd"], tests=task.tests, root=self.root, worktree=wt, task_id=task.id)
-        return runner.run_shell(cmd, cwd=wt, timeout=self.cfg["test_timeout"], env=env)
+        return runner.run_shell(self._test_command(task, wt), cwd=wt, timeout=self.cfg["test_timeout"], env=env)
 
     def _commit_turn(self, wt: Path, msg: str) -> bool:
         with self.git_lock:
@@ -254,7 +252,7 @@ class Orchestrator:
         # with a digest so stale failure logs don't crowd its context.
         while worker_turns < self.cfg["max_iterations"]:
             fresh = not session or since_fresh >= self.cfg["fresh_session_every"]
-            prompt = worker.first_prompt(task, self.plan, tail, digest) if fresh else worker.resume_prompt(tail)
+            prompt = worker.first_prompt(task, self.plan, self._test_command(task, wt), tail, digest) if fresh else worker.resume_prompt(tail)
             outcome = self._attempt(task, wt, env, log_dir, prompt, self.cfg["worker_model"], "" if fresh else session, escalation=False)
             if outcome is None:
                 return  # paused
@@ -278,7 +276,7 @@ class Orchestrator:
         session, since_fresh = "", 0
         while esc_turns < self.cfg["escalation_iterations"]:
             fresh = not session or since_fresh >= self.cfg["fresh_session_every"]
-            prompt = worker.escalation_prompt(task, self.plan, tail, digest, log_dir) if fresh else worker.resume_prompt(tail)
+            prompt = worker.escalation_prompt(task, self.plan, self._test_command(task, wt), tail, digest, log_dir) if fresh else worker.resume_prompt(tail)
             outcome = self._attempt(task, wt, env, log_dir, prompt, self.cfg["escalation_model"], "" if fresh else session, escalation=True)
             if outcome is None:
                 return
@@ -318,7 +316,7 @@ class Orchestrator:
             model=model,
             session=session,
             settings_path=self.settings_path,
-            test_prefix=self.test_prefix,
+            test_command=self._test_command(task, wt),
             add_dirs=[log_dir] if escalation else [],
         )
         turn_env = dict(env, TDD_ITERATION=str(n), TDD_MODEL=model, TDD_SESSION=session, TDD_ESCALATION="1" if escalation else "0")

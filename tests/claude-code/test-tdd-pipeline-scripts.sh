@@ -680,6 +680,25 @@ test_orchestrate_happy() {
         '"test_cli.py" not in open(".pipeline/logs/2/merge-tests.log").readline() and "test_ops.py" in open(".pipeline/logs/2/merge-tests.log").readline()'
     rcheck "tokens and cost summed from worker output" "$repo" 'r["totals"]["input"] == 400 and abs(r["totals"]["cost_usd"] - 0.04) < 1e-9 and r["tasks"]["3"]["tokens"]["cache_read"] == 2000'
     rcheck "per-iteration logs written" "$repo" 'all(os.path.exists(f".pipeline/logs/3/{f}") for f in ["iter-00.tests.log", "iter-01.prompt.md", "iter-01.worker.json", "iter-02.tests.log"])'
+    rcheck "the worker prompt names its exact test command" "$repo" \
+        '"python3 -m pytest -q tests/test_ops.py" in open(".pipeline/logs/2/iter-01.prompt.md").read()'
+    if PYTHONPATH="$REPO_ROOT/skills/orchestrate/scripts" python3 - <<'PY'; then
+import sys
+from pathlib import Path
+from tdd_pipeline.config import DEFAULTS
+from tdd_pipeline.worker import build_command
+cfg = dict(DEFAULTS)
+cmd = build_command(cfg, model="sonnet", session="", settings_path=Path("/x/ws.json"),
+                    test_command="/r/.venv/bin/python -m pytest -q tests/test_ops.py", add_dirs=[])
+tools = cmd[cmd.index("--allowedTools") + 1 :]
+bash = [t for t in tools if t.startswith("Bash(")]
+want = ["Bash(/r/.venv/bin/python -m pytest -q tests/test_ops.py)", "Bash(/r/.venv/bin/python -m pytest -q tests/test_ops.py 2>&1)"]
+sys.exit(0 if bash == want else (print(bash) or 1))
+PY
+        pass "claude -p gets Bash only for the task's exact test command"
+    else
+        fail "claude -p gets Bash only for the task's exact test command"
+    fi
     rcheck "lock commit pinned in the report" "$repo" 'r["lock_commit"] == git("rev-parse", "tests-locked^{commit}").strip()'
     expect_rc "final_verify passes after the run" 0 "final_verify: ok" "$BIN/final_verify"
     cd "$REPO_ROOT"

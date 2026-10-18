@@ -104,13 +104,22 @@ def parse_output(stdout: str, stderr: str, rc: int) -> Turn:
     return t
 
 
-def build_command(cfg, *, model: str, session: str, settings_path: Path, test_prefix: str, add_dirs: list[Path]) -> list[str]:
+def test_tool_rules(test_command: str) -> list[str]:
+    """Allow rules for the worker's one shell command: its own task's tests.
+
+    Exactly that command (optionally with `2>&1`); `| tail` and the like need
+    no rule, being read-only, and Claude Code checks each part of a pipeline
+    separately. Nothing broader: other tests, other flags, or other programs
+    stay denied — the guard hook and check_lock still back this up.
+    """
+    return [f"Bash({test_command})", f"Bash({test_command} 2>&1)"]
+
+
+def build_command(cfg, *, model: str, session: str, settings_path: Path, test_command: str, add_dirs: list[Path]) -> list[str]:
     if cfg["worker_cmd"] is not None:
         wc = cfg["worker_cmd"]
         return list(wc) if isinstance(wc, list) else shlex.split(wc)
-    tools = list(cfg["worker_allowed_tools"])
-    if test_prefix:
-        tools.append(f"Bash({test_prefix} *)")
+    tools = list(cfg["worker_allowed_tools"]) + test_tool_rules(test_command)
     cmd = [
         "claude", "-p",
         "--model", model,
@@ -147,13 +156,15 @@ def run_turn(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: int) ->
     return t
 
 
-def task_brief(task, plan, files_note: str = "") -> str:
+def task_brief(task, plan, test_command: str) -> str:
     return (
         f"You are implementing one task of a larger plan, in a git worktree that is yours alone (the current directory).\n\n"
         f"Task {task.id}: {task.desc}\n\n"
         f"Spec: {plan.spec}\nPlan: {plan.plan} (your task is the section for Task {task.id}; read its Interfaces block)\n"
-        f"Files you may change: {', '.join(task.files)}{files_note}\n"
-        f"Tests that decide when you are done: {', '.join(task.tests)}\n\n"
+        f"Files you may change: {', '.join(task.files)}\n"
+        f"Tests that decide when you are done: {', '.join(task.tests)}\n"
+        f"Run them with exactly this command — it is the one shell command you are allowed (piping it to tail or "
+        f"head is fine; other commands, other tests or extra flags are denied):\n    {test_command}\n\n"
         "How this works: after your turn a script runs those tests; when they pass, your branch is checked and merged. "
         "The tests are locked — edits to them, to test config or to dependency files are blocked, and a branch that "
         "changes them is rejected. Changes outside your files are rejected too. The environment is already set up; "
@@ -168,8 +179,8 @@ ENDING = (
 )
 
 
-def first_prompt(task, plan, tail: str, digest: list[str]) -> str:
-    p = task_brief(task, plan)
+def first_prompt(task, plan, test_command: str, tail: str, digest: list[str]) -> str:
+    p = task_brief(task, plan, test_command)
     if digest:
         p += "\nAn earlier session already tried this task; its tests still failed after each attempt:\n"
         p += "".join(f"- {d}\n" for d in digest)
@@ -182,8 +193,8 @@ def resume_prompt(tail: str) -> str:
     return f"The tests still fail. Latest output:\n```\n{tail}\n```\nContinue.\n" + ENDING
 
 
-def escalation_prompt(task, plan, tail: str, digest: list[str], log_dir: Path) -> str:
-    p = task_brief(task, plan)
+def escalation_prompt(task, plan, test_command: str, tail: str, digest: list[str], log_dir: Path) -> str:
+    p = task_brief(task, plan, test_command)
     p += (
         f"\nA cheaper model tried this task {len(digest)} times and its tests still fail. The log of every attempt "
         f"(prompt, worker output, test output) is in {log_dir}. Read them before changing anything, and work out "
