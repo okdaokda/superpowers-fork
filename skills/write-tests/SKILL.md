@@ -122,9 +122,10 @@ it before `lock_tests`:
   merge your shortcut rather than an implementation checked against the
   spec.
 
-`lock_tests` refuses to lock around files outside the plan, which catches a
-reference left inside the repo — but don't rely on that; remove it
-yourself, and say in the hand-off which tasks you checked this way.
+`lock_tests` refuses to lock around unrelated files, so a reference left at
+the project root is caught — but one left under the test directory counts
+as part of the tests and would be locked in with them. Don't rely on the
+script; remove it yourself.
 
 ## External Services: Fakes Are Part of Wave 0
 
