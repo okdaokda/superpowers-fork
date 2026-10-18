@@ -232,10 +232,57 @@ OPS_BOOL = OPS.replace("def add(a: float, b: float) -> float:\n    return a + b"
     "def add(a: float, b: float) -> float:\n    if isinstance(a, bool) or isinstance(b, bool):\n        raise CalcError(\"not a number\")\n    return a + b")
 # A later extension: ** for powers.
 PARSE2 = PARSE.replace("ast.Div: operator.truediv}", "ast.Div: operator.truediv, ast.Pow: operator.pow}")
-subst = {"@OPS": OPS, "@PARSE": PARSE, "@CLI": CLI, "@OPS_BOOL": OPS_BOOL, "@PARSE2": PARSE2}
+# The calc test of task 3 as make_calc writes it, and variants a test fixer might produce.
+PARSE_TEST = """import pytest
+
+from calc.parse import evaluate
+
+
+@pytest.fixture
+def two():
+    return evaluate("1 + 1")
+
+
+def test_precedence():
+    assert evaluate("2 + 3*4") == 14
+
+
+def test_fixture_uses_stub(two):
+    assert two == 2
+"""
+PARSE_TEST_16 = PARSE_TEST.replace("== 14", "== 16")
+PARSE_TEST_17 = PARSE_TEST.replace("== 14", "== 17")
+# Weakened: passes whatever evaluate does.
+PARSE_TEST_WEAK = PARSE_TEST.replace('    assert evaluate("2 + 3*4") == 14', "    assert True")
+# A test removed.
+PARSE_TEST_FEWER = PARSE_TEST.split("\n\ndef test_fixture_uses_stub")[0] + "\n"
+# A shared fixture broken: every test of task 2 (already merged) now errors.
+CONFTEST_BROKEN = """import pytest
+
+
+@pytest.fixture(autouse=True)
+def _broken(request):
+    if "test_ops" in str(request.node.fspath):
+        raise RuntimeError("fixture broken by a test fix")
+"""
+FIX_OK = ("VERDICT: test\nKIND: expectation\nWHAT: test_precedence now expects 14\n"
+          "WHY: 2 + 3*4 is 14 under the precedence the spec gives; 15 matched no reading of it\n"
+          "SPEC: docs/spec.md:1 — \"* binds tighter than +\"\n"
+          "SELF-CHECK: left-to-right evaluation gives 20 and still fails the test\n"
+          "LESSON: derive expected values by hand from the spec's own rules, case by case")
+FIX_NOSPEC = "\n".join(l for l in FIX_OK.split("\n") if not l.startswith("SPEC:"))
+FIX_MECH = FIX_OK.replace("KIND: expectation", "KIND: mechanics")
+FIX_CODE = "VERDICT: code\nWHY: the spec is clear and the test matches it; the code is wrong"
+subst = {"@OPS": OPS, "@PARSE": PARSE, "@CLI": CLI, "@OPS_BOOL": OPS_BOOL, "@PARSE2": PARSE2,
+         "@PARSE_TEST": PARSE_TEST, "@PARSE_TEST_16": PARSE_TEST_16, "@PARSE_TEST_17": PARSE_TEST_17,
+         "@PARSE_TEST_WEAK": PARSE_TEST_WEAK, "@PARSE_TEST_FEWER": PARSE_TEST_FEWER,
+         "@CONFTEST_BROKEN": CONFTEST_BROKEN, "@FIX_OK": FIX_OK, "@FIX_NOSPEC": FIX_NOSPEC,
+         "@FIX_MECH": FIX_MECH, "@FIX_CODE": FIX_CODE}
 def fix(v):
     if isinstance(v, dict):
         return {k: fix(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [fix(x) for x in v]
     if isinstance(v, str):
         return subst.get(v, v)
     return v

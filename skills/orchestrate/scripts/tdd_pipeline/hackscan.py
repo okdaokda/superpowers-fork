@@ -1,8 +1,9 @@
 """hack_scan: flag lines in the pipeline's production diff that look like
 code written to satisfy tests rather than the spec.
 
-It reads `git diff tests-locked..<main>` restricted to non-test files and
-reports added lines that match one of these signals:
+It reads `git diff <pipeline base>..<main>` restricted to non-test files —
+the base is the plan's first lock, so code merged before a relock is still
+reviewed — and reports added lines that match one of these signals:
 
   test-literal   a string or number from a locked test's assertions appears
                  verbatim in production code — the shape of `if x == "2 + 3*4":
@@ -14,6 +15,9 @@ reports added lines that match one of these signals:
 
 It is a lead list for the reviewer, not a verdict: a test literal can be a
 legitimate constant from the spec. Always exits 0 unless it cannot run.
+
+It also lists every change the pipeline made to locked tests (test_fixes):
+the reviewer checks each one separately, against the spec.
 """
 
 from __future__ import annotations
@@ -102,7 +106,8 @@ def scan(root: Path, cfg: Config) -> list[Finding]:
     if manifest is None:
         raise RuntimeError("no tests-locked tag")
     main = cfg["main_branch"]
-    changed = [p for p in gitutil.out(root, "diff", "--name-only", f"{gitutil.LOCK_TAG}..{main}").splitlines() if p]
+    base = lock.pipeline_base(root)
+    changed = [p for p in gitutil.out(root, "diff", "--name-only", f"{base}..{main}").splitlines() if p]
     prod = [p for p in changed if p != gitutil.LOCK_FILE and p not in manifest["files"] and not lock._locked_kind(p, manifest)]
     literals = _test_literals(root, gitutil.LOCK_TAG, sorted(manifest["files"]))
     lit_re = (
@@ -111,7 +116,7 @@ def scan(root: Path, cfg: Config) -> list[Finding]:
 
     findings: list[Finding] = []
     prev: dict[str, tuple[int, str]] = {}
-    for path, n, code in _added_lines(root, gitutil.LOCK_TAG, main, prod):
+    for path, n, code in _added_lines(root, base, main, prod):
         stripped = code.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -133,3 +138,22 @@ def scan(root: Path, cfg: Config) -> list[Finding]:
                 break
         prev[path] = (n, code)
     return findings
+
+
+def test_fixes(root: Path) -> list[str]:
+    """Every relock the pipeline made itself, with what changed in the tests and why."""
+    manifest = lock.locked_manifest(root) or {}
+    events = manifest.get("history") or []
+    out = [f"test fixes made by the pipeline: {sum(1 for e in events if e.get('kind') == 'test_fix')}"
+           f"; fix-task rounds after the final step: {sum(1 for e in events if e.get('kind') == 'fix_tasks')}"]
+    for e in events:
+        if e.get("kind") == "test_fix":
+            out.append(f"  task {e.get('task')} round {e.get('round')} ({e.get('fix_kind')}), commit {str(e.get('commit', ''))[:10]}")
+            for key in ("what", "why", "spec", "self_check"):
+                out.append(f"    {key.upper().replace('_', '-')}: {e.get(key) or '—'}")
+            if e.get("commit"):
+                diff = gitutil.git(root, "show", "--format=", e["commit"], check=False).stdout.decode(errors="replace")
+                out.extend("    | " + ln for ln in diff.splitlines()[:80])
+        elif e.get("kind") == "fix_tasks":
+            out.append(f"  fix tasks added: {', '.join(e.get('tasks') or [])} (round {e.get('round')})")
+    return out

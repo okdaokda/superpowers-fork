@@ -9,8 +9,18 @@
       "files": {"tests/test_ops.py": "<sha256 of the git blob>", ...},
       "tests_per_task": {"2": 5, ...},
       "test_dirs": [...], "test_patterns": [...],
-      "protected": [...], "shared_files": [...]
+      "protected": [...], "shared_files": [...],
+      "pipeline_base": "<sha of this plan's first lock>",   (absent: this one)
+      "history": [{"kind": "test_fix" | "fix_tasks", "from": sha, ...}],
+      "fix_rounds": 0
     }
+
+A relock (`relock`) is how the pipeline itself replaces the lock: after the
+orchestrator repaired a test, or lock_fix_tasks added fix tasks. It commits a
+new manifest, tags the old lock commit tests-superseded/<sha10> and moves
+tests-locked — from this code, never through a model's shell, where deny
+rules keep the tag out of reach. The orchestrator then re-pins the tag, so
+only its own relock passes the "tag moved" barrier.
 
 Hashes are of git blobs (what is committed), not of working-tree bytes, so a
 checkout with different line-ending settings doesn't look tampered.
@@ -31,7 +41,7 @@ from pathlib import Path
 
 from . import gitutil, lessons, paths
 from .config import Config
-from .gitutil import LOCK_FILE, LOCK_TAG
+from .gitutil import LOCK_FILE, LOCK_TAG, SUPERSEDED_PREFIX
 from .plan import Plan
 from .verify import prior_state, verify_red
 
@@ -111,6 +121,13 @@ def lock_tests(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple[int
         "protected": cfg["protected"],
         "shared_files": cfg["shared_files"],
     }
+    prev = _previous_manifest(root, plan_path)
+    if prev:
+        # A relock after unlock_tests: the pipeline still started at the first
+        # lock, and the final review must cover everything merged since then.
+        manifest["pipeline_base"] = prev[1].get("pipeline_base") or prev[0]
+        manifest["history"] = prev[1].get("history") or []
+        manifest["fix_rounds"] = prev[1].get("fix_rounds") or 0
     (root / LOCK_FILE).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     gitutil.git(root, "add", "--", LOCK_FILE)
     total = sum(vr.tests_per_task.values())
@@ -122,6 +139,71 @@ def lock_tests(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple[int
     for t in plan.tasks:
         out.append(f"  task {t.id} (wave {t.wave}): {vr.tests_per_task.get(t.id, 0)} test(s) in {', '.join(t.tests) or '—'}")
     return 0, out
+
+
+def _previous_manifest(root: Path, plan_path: str) -> tuple[str, dict] | None:
+    """(lock commit, manifest) of this plan's previous lock, per report.json."""
+    try:
+        data = json.loads((root / ".pipeline" / "report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sha = data.get("lock_commit") or ""
+    if data.get("plan") != plan_path or not sha or data.get("status") == "closed":
+        return None
+    raw = gitutil.show(root, f"{sha}:{LOCK_FILE}")
+    return (sha, json.loads(raw)) if raw is not None else None
+
+
+def pipeline_base(root: Path) -> str:
+    """The first lock of the open pipeline: where the final review's diff starts."""
+    m = locked_manifest(root) or {}
+    return m.get("pipeline_base") or gitutil.out(root, "rev-parse", f"{LOCK_TAG}^{{commit}}")
+
+
+def relock(root: Path, cfg: Config, plan: Plan, plan_path: str, tests_per_task: dict[str, int], event: dict) -> tuple[str, str]:
+    """Replace the lock with one over what HEAD holds now. Returns (old, new) lock commits.
+
+    The caller has verified the new state (verify_red and its own checks)
+    and committed it; the tree must be clean.
+    """
+    dirty = gitutil.status_paths(root)
+    if dirty:
+        raise gitutil.GitError("relock: uncommitted changes in the main checkout: " + ", ".join(dirty[:5]))
+    old_sha = gitutil.out(root, "rev-parse", f"{LOCK_TAG}^{{commit}}")
+    old = locked_manifest(root) or {}
+    files = _candidates(root, cfg, plan)
+    hashes = gitutil.blob_sha256(root, "HEAD", files)
+    missing = [p for p, h in hashes.items() if h is None]
+    if missing:
+        raise gitutil.GitError("relock: not in git: " + ", ".join(missing))
+    plan_blob = gitutil.show(root, f"HEAD:{plan_path}") or b""
+    entry = dict(event, **{"from": old_sha, "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    manifest = dict(old)
+    manifest.update(
+        created=entry["at"],
+        plan=plan_path,
+        plan_sha256=hashlib.sha256(plan_blob).hexdigest(),
+        files=hashes,
+        tests_per_task=tests_per_task,
+        test_dirs=cfg["test_dirs"],
+        test_patterns=cfg["test_patterns"],
+        protected=cfg["protected"],
+        shared_files=cfg["shared_files"],
+        pipeline_base=old.get("pipeline_base") or old_sha,
+        history=(old.get("history") or []) + [entry],
+    )
+    if event.get("kind") == "fix_tasks":
+        manifest["fix_rounds"] = int(old.get("fix_rounds") or 0) + 1
+    (root / LOCK_FILE).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    gitutil.git(root, "add", "--", LOCK_FILE)
+    total = sum(tests_per_task.values())
+    gitutil.git(root, "commit", "-q", "-m", f"Test: Relocked {total} tests for {plan_path} after {event.get('summary') or event.get('kind')} (relock)")
+    new_sha = gitutil.out(root, "rev-parse", "HEAD")
+    archive = f"{SUPERSEDED_PREFIX}{old_sha[:10]}"
+    if not gitutil.ref_exists(root, f"refs/tags/{archive}"):
+        gitutil.git(root, "tag", archive, old_sha)
+    gitutil.git(root, "tag", "-f", LOCK_TAG, new_sha)
+    return old_sha, new_sha
 
 
 def locked_manifest(root: Path) -> dict | None:

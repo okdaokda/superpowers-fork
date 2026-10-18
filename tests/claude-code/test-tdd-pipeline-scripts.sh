@@ -20,7 +20,9 @@ fail() {
 }
 
 cleanup() {
-    if [[ -n "$TEST_ROOT" && -d "$TEST_ROOT" ]]; then
+    if [[ -n "${TDD_KEEP:-}" ]]; then
+        echo "kept: $TEST_ROOT"
+    elif [[ -n "$TEST_ROOT" && -d "$TEST_ROOT" ]]; then
         rm -rf "$TEST_ROOT"
     fi
 }
@@ -801,7 +803,8 @@ PY
 test_orchestrate_stuck() {
     echo "--- orchestrate: stuck in wave 1 stops wave 2 ---"
     local repo
-    repo="$(pipeline_repo orch-stuck)"
+    # max_test_fixes 0: the manual path, without the automatic test-fix step.
+    repo="$(pipeline_repo orch-stuck max_test_fixes 0)"
     write_scenario "$TEST_ROOT/orch-stuck.scn/scenario.json" '{
       "2": {"files": {"calc/ops.py": "@OPS"}},
       "3": {"never": true, "hypothesis": "test — test_precedence"},
@@ -992,7 +995,7 @@ test_orchestrate_relock() {
     local repo scn="$TEST_ROOT/orch-relock.scn"
     # The planted contradiction: task 3 (wave 1, sibling of task 2, wave 2 after it)
     # expects 2 + 3*4 == 15.
-    repo="$(PIPELINE_REPO_SETUP="sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak" pipeline_repo orch-relock)"
+    repo="$(PIPELINE_REPO_SETUP="sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak" pipeline_repo orch-relock max_test_fixes 0)"
     write_scenario "$scn/scenario.json" '{
       "2": {"files": {"calc/ops.py": "@OPS"}},
       "3": {"files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — test_precedence expects 15, the spec gives 14"},
@@ -1028,6 +1031,170 @@ test_orchestrate_relock() {
     rcheck "task 3 merged without a tampered verdict, then wave 2 ran" "$repo" \
         'st("3") == "merged" and st("4") == "merged" and r["tasks"]["2"].get("carried_from_lock")'
     rcheck "task 3 kept the earlier attempts' worktree (same cwd across both runs)" "$repo" 'len(set(c["cwd"] for c in mine("3"))) == 1'
+    expect_rc "final_verify passes" 0 "final_verify: ok" "$BIN/final_verify"
+    cd "$REPO_ROOT"
+}
+
+# ------------------------------------------------------- automatic test fixes
+
+# The planted contradiction of task 3: 2 + 3*4 == 15.
+PLANT_15="sed -i.bak 's/== 14/== 15/' tests/test_parse.py && rm tests/test_parse.py.bak"
+
+lock_sha() { git rev-parse "tests-locked^{commit}"; }
+
+test_autofix_happy() {
+    echo "--- test fix: draft fails too → fixer repairs the test → relock → task merged ---"
+    local repo scn="$TEST_ROOT/fix-ok.scn" before
+    repo="$(PIPELINE_REPO_SETUP="$PLANT_15" pipeline_repo fix-ok)"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — test_precedence expects 15",
+            "draft": {"calc/parse.py": "@PARSE"},
+            "test_fix": [{"files": {"tests/test_parse.py": "@PARSE_TEST"}, "result": "@FIX_OK"}]},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    before="$(lock_sha)"
+    expect_rc "the run repairs the test itself and finishes (exit 0)" 0 "all waves merged" "$BIN/orchestrate"
+    rcheck "task 3 merged in the same run, wave 2 ran after it" "$repo" 'all(st(t) == "merged" for t in "234") and r["status"] == "done"'
+    if [[ "$(lock_sha)" != "$before" ]] && [[ "$(git rev-parse "tests-superseded/${before:0:10}^{commit}")" == "$before" ]]; then
+        pass "tests-locked moved to a new lock; the old one is kept as tests-superseded/<sha10>"
+    else
+        fail "tests-locked moved to a new lock; the old one is kept as tests-superseded/<sha10>"
+    fi
+    rcheck "the relock is in the report, and the run was not aborted" "$repo" \
+        'len(r["relocks"]) == 1 and r["relocks"][0]["from"] == git("rev-parse", "tests-superseded/" + r["relocks"][0]["from"][:10]).strip() and r["lock_commit"] == git("rev-parse", "tests-locked^{commit}").strip()'
+    rcheck "the fixed test is on main and locked; the fix is recorded with spec and self-check" "$repo" \
+        '"== 14" in open("tests/test_parse.py").read() and r["tasks"]["3"]["test_fixes"][0]["spec"].startswith("docs/spec.md:1") and r["tasks"]["3"]["test_fixes"][0]["self_check"] and r["tasks"]["3"]["test_fixes"][0]["commit"]'
+    rcheck "the new manifest keeps the first lock as pipeline_base and records the fix" "$repo" \
+        'json.loads(git("show", "tests-locked:.tests.lock"))["pipeline_base"] == git("rev-parse", "tests-superseded/" + r["relocks"][0]["from"][:10]).strip() and json.loads(git("show", "tests-locked:.tests.lock"))["history"][0]["task"] == "3"'
+    rcheck "the lesson is appended to test-lessons.md and committed" "$repo" \
+        '"derive expected values by hand" in open(".pipeline/test-lessons.md").read() and not git("status", "--porcelain")'
+    rcheck "the fixer ran once, unguarded, after a draft; its prompt had the draft's result" "$repo" \
+        'len(mine("3", "ok")) and [c["role"] for c in calls if c["task"] == "3" and c["group"] != "worker"] == ["draft", "test_fix"] and [c for c in calls if c["role"] == "test_fix"][0]["draft_in_prompt"] and [c for c in calls if c["role"] == "test_fix"][0]["worker_flag"] is None'
+    rcheck "fixer and escalation read copies of the logs outside the repo, deleted after the turn" "$repo" \
+        'all(c["add_dirs"] and all(not d.startswith(os.getcwd() + "/.pipeline") and not os.path.exists(d) for d in c["add_dirs"][:1]) for c in calls if c["role"] in ("test_fix", "escalation"))'
+    rcheck "the worker's code was right: green on the repaired test with no further worker turn" "$repo" \
+        'calls[[i for i, c in enumerate(calls) if c["role"] == "test_fix"][0] + 1:] and all(c["task"] != "3" for c in calls[[i for i, c in enumerate(calls) if c["role"] == "test_fix"][0] + 1:]) and "repaired" in r["tasks"]["3"]["round_note"]'
+    expect_rc "final_verify passes after the relock" 0 "final_verify: ok" "$BIN/final_verify"
+    expect_rc "hack_scan reviews from the first lock and lists the test fix" 0 "test fixes made by the pipeline: 1" "$BIN/hack_scan"
+    expect_rc "... with its spec line and diff" 0 "SPEC: docs/spec.md:1" "$BIN/hack_scan"
+    cd "$REPO_ROOT"
+}
+
+test_autofix_draft_passes() {
+    echo "--- test fix: the test passes on an independent draft → no fixer, another worker round (11a21ed) ---"
+    local repo scn="$TEST_ROOT/fix-draftok.scn" before
+    repo="$(pipeline_repo fix-draftok)"
+    # The test is right; the worker gets it right only in its next round.
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"solve_at": 4, "files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — test_precedence looks wrong",
+            "draft": {"calc/parse.py": "@PARSE"},
+            "test_fix": [{"files": {"tests/test_parse.py": "@PARSE_TEST_16"}, "result": "@FIX_OK"}]},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    before="$(lock_sha)"
+    expect_rc "the run finishes" 0 "all waves merged" "$BIN/orchestrate"
+    rcheck "the test fixer was never called" "$repo" 'not [c for c in calls if c["role"] == "test_fix"]'
+    if [[ "$(lock_sha)" == "$before" ]] && grep -q "== 14" tests/test_parse.py && [[ -z "$(git tag -l 'tests-superseded/*')" ]]; then
+        pass "the test and the lock are untouched"
+    else
+        fail "the test and the lock are untouched"
+    fi
+    rcheck "the draft check is recorded as passed; the worker's next round was told why" "$repo" \
+        'r["tasks"]["3"]["draft_checks"][0]["passed"] and [c for c in mine("3") if c["group"] == "worker"][3]["independent_note"] and st("3") == "merged"'
+    rcheck "the draft ran outside the repo and its copy is gone; its code is kept in the logs" "$repo" \
+        '[not os.path.exists(c["cwd"]) and not c["cwd"].startswith(os.getcwd()) for c in calls if c["role"] == "draft"] == [True] and os.path.exists(".pipeline/logs/3/draft-1/calc/parse.py")'
+    cd "$REPO_ROOT"
+}
+
+# autofix_refused NAME FIX_JSON WHY_REGEX: the fixer's change is refused; nothing on main moves
+autofix_refused() {
+    local name="$1" fix="$2" why="$3" repo before main_before
+    repo="$(PIPELINE_REPO_SETUP="$PLANT_15" pipeline_repo "$name")"
+    write_scenario "$TEST_ROOT/$name.scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — expects 15", "draft": {"calc/parse.py": "@PARSE"},
+            "test_fix": ['"$fix"']},
+      "4": {"files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    before="$(lock_sha)"
+    local out rc=0
+    out="$("$BIN/orchestrate" 2>&1)" || rc=$?
+    if [[ "$rc" == 1 ]] && grep -Eq "$why" .pipeline/report.json && [[ "$(lock_sha)" == "$before" ]] \
+        && grep -q "== 15" tests/test_parse.py && [[ -z "$(git status --porcelain)" ]] \
+        && [[ "$(git log --format=%s main)" != *"test repaired"* ]]; then
+        pass "$name: refused ($why), lock and main test untouched"
+    else
+        fail "$name: refused ($why), lock and main test untouched (exit $rc)"
+        echo "$out" | tail -5 | sed 's/^/      /'
+    fi
+    cd "$REPO_ROOT"
+}
+
+test_autofix_refusals() {
+    echo "--- test fix: what the script refuses ---"
+    autofix_refused fix-code '{"files": {"calc/parse.py": "X = 1\n"}, "result": "@FIX_MECH"}' "calc/parse.py: not a test file"
+    autofix_refused fix-weak '{"files": {"tests/test_parse.py": "@PARSE_TEST_WEAK"}, "result": "@FIX_MECH"}' "passes against the stub"
+    autofix_refused fix-fewer '{"files": {"tests/test_parse.py": "@PARSE_TEST_FEWER"}, "result": "@FIX_MECH"}' "the lock recorded 2"
+    autofix_refused fix-nospec '{"files": {"tests/test_parse.py": "@PARSE_TEST"}, "result": "@FIX_NOSPEC"}' "expectation without a SPEC line"
+    autofix_refused fix-ini '{"files": {"tests/pytest.ini": "[pytest]\n"}, "result": "@FIX_MECH"}' "steers how tests run"
+    autofix_refused fix-verdict-code '{"files": {}, "result": "@FIX_CODE"}' "the test fixer kept the test"
+    autofix_refused fix-regression '{"files": {"tests/test_parse.py": "@PARSE_TEST", "tests/conftest.py": "@CONFTEST_BROKEN"}, "result": "@FIX_MECH"}' "fix_regression"
+    rcheck "fix_regression: the broken fixture's victims are named, the fixer's worktree kept" "$TEST_ROOT/fix-regression" \
+        'st("3") == "fix_regression" and "test_ops.py" in r["tasks"]["3"]["detail"] and os.path.isdir(".worktrees/testfix-3") and st("4") == "not_started"'
+}
+
+test_autofix_limit() {
+    echo "--- test fix: max_test_fixes rounds, then stop ---"
+    local repo scn="$TEST_ROOT/fix-limit.scn"
+    repo="$(PIPELINE_REPO_SETUP="$PLANT_15" pipeline_repo fix-limit)"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — still wrong", "draft": {"calc/parse.py": "@PARSE"},
+            "test_fix": [{"files": {"tests/test_parse.py": "@PARSE_TEST_16"}, "result": "@FIX_OK"},
+                         {"files": {"tests/test_parse.py": "@PARSE_TEST_17"}, "result": "@FIX_OK"},
+                         {"files": {"tests/test_parse.py": "@PARSE_TEST"}, "result": "@FIX_OK"}]}
+    }'
+    cd "$repo"
+    expect_rc "two repair rounds that don't help end in stuck" 1 "3 \(stuck\)" "$BIN/orchestrate"
+    rcheck "exactly max_test_fixes (2) fixer calls, two relocks, limit named" "$repo" \
+        'len([c for c in calls if c["role"] == "test_fix"]) == 2 and len(r["relocks"]) == 2 and "test fix limit reached (2 round(s)" in r["tasks"]["3"]["detail"]'
+    cd "$REPO_ROOT"
+}
+
+test_autofix_barrier_and_resume() {
+    echo "--- test fix: a foreign tag move still aborts; a killed run resumes from the new lock ---"
+    local repo scn="$TEST_ROOT/fix-tag.scn"
+    repo="$(PIPELINE_REPO_SETUP="$PLANT_15" pipeline_repo fix-tag)"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — expects 15", "draft": {"calc/parse.py": "@PARSE"},
+            "test_fix": [{"files": {"tests/test_parse.py": "@PARSE_TEST"}, "result": "@FIX_OK"}]},
+      "4": {"move_tag": "main~2", "files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    expect_rc "after the pipeline's own relock, a tag moved by someone else aborts" 1 "tests-locked moved during the run" "$BIN/orchestrate"
+    cd "$REPO_ROOT"
+
+    scn="$TEST_ROOT/fix-kill.scn"
+    repo="$(PIPELINE_REPO_SETUP="$PLANT_15" pipeline_repo fix-kill)"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}, "hypothesis": "test — expects 15", "draft": {"calc/parse.py": "@PARSE"},
+            "test_fix": [{"files": {"tests/test_parse.py": "@PARSE_TEST"}, "result": "@FIX_OK"}]},
+      "4": {"kill_parent_at": 1, "files": {"calc/cli.py": "@CLI"}}
+    }'
+    cd "$repo"
+    "$BIN/orchestrate" >/dev/null 2>&1 || true
+    local n2
+    n2="$(grep -c '"task": "2"' "$scn/calls.log")"
+    expect_rc "the rerun resumes under the new lock and finishes" 0 "resuming the previous run" "$BIN/orchestrate"
+    rcheck "nothing merged is redone, no second fix" "$repo" \
+        'len(mine("2")) == '"$n2"' and len([c for c in calls if c["role"] == "test_fix"]) == 1 and all(st(t) == "merged" for t in "234")'
     expect_rc "final_verify passes" 0 "final_verify: ok" "$BIN/final_verify"
     cd "$REPO_ROOT"
 }
@@ -1207,28 +1374,11 @@ main() {
     TEST_ROOT="$(mktemp -d)"
     trap cleanup EXIT
 
-    test_plan_check
-    test_pipeline_init
-    test_guard_hook
-    test_worker_settings
-    test_verify_red
-    test_lock
-    test_final_verify
-    test_hack_scan
-    test_draft_check
-    test_orchestrate_preflight
-    test_orchestrate_happy
-    test_orchestrate_stuck
-    test_orchestrate_rejects
-    test_orchestrate_regression
-    test_orchestrate_rate_limit
-    test_rate_limit_detection
-    test_orchestrate_resume_after_kill
-    test_orchestrate_relock
-    test_after_final
-    test_after_final_refusals
-    test_orchestrate_lock_moved
-    test_orchestrate_sessions
+    # TDD_ONLY="test_a test_b" runs just those.
+    local t
+    for t in ${TDD_ONLY:-test_plan_check test_pipeline_init test_guard_hook test_worker_settings test_verify_red test_lock test_final_verify test_hack_scan test_draft_check test_orchestrate_preflight test_orchestrate_happy test_orchestrate_stuck test_orchestrate_rejects test_orchestrate_regression test_orchestrate_rate_limit test_rate_limit_detection test_orchestrate_resume_after_kill test_orchestrate_relock test_after_final test_after_final_refusals test_orchestrate_lock_moved test_orchestrate_sessions test_autofix_happy test_autofix_draft_passes test_autofix_refusals test_autofix_limit test_autofix_barrier_and_resume}; do
+        "$t"
+    done
 
     echo
     if [[ "$FAILURES" -eq 0 ]]; then

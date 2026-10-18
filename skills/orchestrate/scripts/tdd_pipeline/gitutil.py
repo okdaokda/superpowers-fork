@@ -15,6 +15,9 @@ LOCK_FILE = ".tests.lock"
 # the next `tests-locked` impossible to create.
 ARCHIVE_PREFIX = "tests-archive/"
 APPROVED_PREFIX = "tests-approved/"
+# Locks replaced by a relock the pipeline made itself (a repaired test, fix
+# tasks after the final step). Kept so every past lock stays inspectable.
+SUPERSEDED_PREFIX = "tests-superseded/"
 
 
 class GitError(RuntimeError):

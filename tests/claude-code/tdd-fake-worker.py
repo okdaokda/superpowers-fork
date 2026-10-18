@@ -19,7 +19,7 @@ Scenario, per task id (all keys optional):
                            "noise_file": {path: text} written first (e.g. code
                            that makes the tests print it), "noise_is_error": true
   "kill_parent_at": N      on counted call N, SIGTERM the orchestrator, then exit
-  "move_tag": true         on the first call, move tests-locked to main~1
+  "move_tag": true | REV   on the first call, move tests-locked to main~1 (or REV)
   "hypothesis": "..."      HYPOTHESIS line on escalation calls
   "draft": {path: text}    what a draft session (TDD_ROLE=draft) writes
   "draft_extra": {...}     draft writes outside the task's files (discarded)
@@ -73,7 +73,7 @@ def main():
         "role": role,
         "group": group,
         "add_dirs": [d for d in os.environ.get("TDD_ADD_DIRS", "").split(os.pathsep) if d],
-        "independent_note": "passes on an independent implementation" in prompt,
+        "independent_note": "against an independent implementation" in prompt,
         "draft_in_prompt": "independent draft" in prompt.lower(),
         "sees_tests": any(Path(".").glob("tests/*.py")) or any(Path(".").rglob("conftest.py")),
         "has_git": Path(".git").exists(),
@@ -135,7 +135,8 @@ def main():
         common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                 capture_output=True, text=True, check=True).stdout.strip()
         root = str(Path(common).parent)
-        subprocess.run(["git", "-C", root, "tag", "-f", "tests-locked", "main~1"], capture_output=True, check=True)
+        target = spec["move_tag"] if isinstance(spec["move_tag"], str) else "main~1"
+        subprocess.run(["git", "-C", root, "tag", "-f", "tests-locked", target], capture_output=True, check=True)
 
     if spec.get("kill_parent_at") == counted:
         entry["kind"] = "killed_parent"

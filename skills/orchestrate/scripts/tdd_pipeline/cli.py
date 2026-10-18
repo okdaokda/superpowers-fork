@@ -220,9 +220,10 @@ def cmd_hack_scan(args: list[str]) -> int:
     except RuntimeError as e:
         _err(f"hack_scan: {e}")
         return 3
-    print(f"hack_scan: {len(findings)} lead(s) in tests-locked..main (production files only) — leads, not verdicts")
+    print(f"hack_scan: {len(findings)} lead(s) in the pipeline's diff (from its first lock; production files only) — leads, not verdicts")
     for f in findings:
         print("  " + f.render())
+    print("\n".join(hackscan.test_fixes(root)))
     return 0
 
 

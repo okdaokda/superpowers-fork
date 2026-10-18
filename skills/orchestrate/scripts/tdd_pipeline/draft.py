@@ -59,6 +59,8 @@ class DraftResult:
     failures: dict[str, list[str]] = field(default_factory=dict)  # task id → "file::name — message"
     passed_tasks: list[str] = field(default_factory=list)
     output: str = ""
+    errors: list[str] = field(default_factory=list)  # draft turns that failed (no draft written)
+    tokens: dict = field(default_factory=dict)
 
 
 # ------------------------------------------------------------------ which files
@@ -194,12 +196,16 @@ def _turn(root: Path, cfg: Config, plan: Plan, copy: Path, task: Task, text: str
         waited += delay
 
 
-def draft_tasks(root: Path, cfg: Config, plan: Plan, copy: Path, tasks: list[Task], fixes: set[str], log=print, sleep=None) -> list[str]:
-    """Draft `tasks` into the copy, wave by wave. Returns notes (discarded writes, errors)."""
+def draft_tasks(
+    root: Path, cfg: Config, plan: Plan, copy: Path, tasks: list[Task], fixes: set[str], log=print, sleep=None,
+    tokens: dict | None = None,
+) -> tuple[list[str], list[str]]:
+    """Draft `tasks` into the copy, wave by wave. Returns (notes, errors); adds spend to `tokens`."""
     import time
 
     sleep = sleep or time.sleep
     notes: list[str] = []
+    errors: list[str] = []
     lock = threading.Lock()
     for wave in sorted({t.wave for t in tasks}):
         group = [t for t in tasks if t.wave == wave]
@@ -208,8 +214,11 @@ def draft_tasks(root: Path, cfg: Config, plan: Plan, copy: Path, tasks: list[Tas
         def one(t: Task) -> None:
             turn = _turn(root, cfg, plan, copy, t, prompt(t, plan, t.id in fixes), log, sleep)
             with lock:
+                if tokens is not None:
+                    for k, v in turn.tokens.items():
+                        tokens[k] = tokens.get(k, 0) + v
                 if turn.is_error:
-                    notes.append(f"task {t.id}: the draft turn failed ({turn.result[:200]!r})")
+                    errors.append(f"task {t.id}: the draft turn failed ({turn.result[:200]!r})")
                 log(f"draft {t.id}: {turn.line('DRAFT') or ('error' if turn.is_error else 'done')}")
 
         with ThreadPoolExecutor(max_workers=cfg["parallel"]) as pool:
@@ -225,7 +234,7 @@ def draft_tasks(root: Path, cfg: Config, plan: Plan, copy: Path, tasks: list[Tas
                 (copy / p).write_bytes(before[p])
             else:
                 (copy / p).unlink(missing_ok=True)
-    return notes
+    return notes, errors
 
 
 def run_tests(root: Path, cfg: Config, plan: Plan, copy: Path, judged: list[Task], tests: list[str] | None = None) -> DraftResult:
@@ -344,7 +353,8 @@ def check(root: Path, cfg: Config, plan: Plan, plan_path: str, log=print) -> tup
     fixes = {t.id for t in todo if t.fix} | reopened
     copy = make_copy(root, cfg, plan)
     log(f"draft_check: copy without tests at {copy}; drafting {len(todo)} task(s) on {cfg['draft_model']}")
-    notes = draft_tasks(root, cfg, plan, copy, todo, fixes, log=log)
+    notes, errors = draft_tasks(root, cfg, plan, copy, todo, fixes, log=log)
+    notes += errors
     res = run_tests(root, cfg, plan, copy, todo)
     _write_record(root, plan_path, res, test_files(root, cfg, plan), [t.id for t in todo], notes)
     return _summary(res, notes, plan_path)
@@ -386,7 +396,9 @@ def _summary(res: DraftResult, notes: list[str], plan_path: str) -> tuple[int, l
     return 1, lines
 
 
-def draft_one(root: Path, cfg: Config, plan: Plan, task: Task, save_to: Path, log=print, sleep=None) -> DraftResult:
+def draft_one(
+    root: Path, cfg: Config, plan: Plan, task: Task, save_to: Path, changes_code: bool, log=print, sleep=None
+) -> DraftResult:
     """For the orchestrator: one fresh draft of `task` on main as it is, its locked tests run on it.
 
     The draft's code is saved under `save_to` (the task's logs) and the copy
@@ -394,9 +406,14 @@ def draft_one(root: Path, cfg: Config, plan: Plan, task: Task, save_to: Path, lo
     """
     copy = make_copy(root, cfg, plan)
     try:
-        notes = draft_tasks(root, cfg, plan, copy, [task], {task.id} if task.fix else set(), log=log, sleep=sleep)
+        spent: dict = {}
+        notes, errors = draft_tasks(
+            root, cfg, plan, copy, [task], {task.id} if changes_code else set(), log=log, sleep=sleep, tokens=spent
+        )
         res = run_tests(root, cfg, plan, copy, [task], tests=test_files(root, cfg, plan))
-        res.lines.extend(f"note: {n}" for n in notes)
+        res.errors = errors
+        res.tokens = spent
+        res.lines.extend(f"note: {n}" for n in notes + errors)
         save_to.mkdir(parents=True, exist_ok=True)
         for f in task.files:
             src = copy / f

@@ -16,7 +16,8 @@ from pathlib import Path
 REPORT_REL = ".pipeline/report.json"
 
 # Terminal statuses that stop the pipeline after the current wave.
-PROBLEM_STATUSES = ("stuck", "tampered", "out_of_scope", "conflict", "regression", "error", "paused")
+# fix_regression: a test fix broke other tasks' tests; nothing was changed.
+PROBLEM_STATUSES = ("stuck", "tampered", "out_of_scope", "conflict", "regression", "fix_regression", "error", "paused")
 
 
 def now() -> str:
@@ -120,6 +121,20 @@ class Report:
             for k in ("input", "output", "cache_read", "cache_creation", "cost_usd"):
                 t["tokens"][k] += attempt["tokens"][k]
                 self.data["totals"][k] += attempt["tokens"][k]
+            self.save()
+
+    def add_tokens(self, task_id: str, tokens: dict) -> None:
+        """Spend outside worker attempts (drafts, the test fixer), counted all the same."""
+        with self._lock:
+            t = self.data["tasks"][task_id]
+            for k in ("input", "output", "cache_read", "cache_creation", "cost_usd"):
+                t["tokens"][k] += tokens.get(k, 0)
+                self.data["totals"][k] += tokens.get(k, 0)
+            self.save()
+
+    def append(self, task_id: str, key: str, item: dict) -> None:
+        with self._lock:
+            self.data["tasks"][task_id].setdefault(key, []).append(item)
             self.save()
 
     def set(self, **fields) -> None:

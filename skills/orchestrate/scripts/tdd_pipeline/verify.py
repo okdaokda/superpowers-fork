@@ -37,9 +37,18 @@ class VerifyResult:
     lines: list[str] = field(default_factory=list)
     violations: list[str] = field(default_factory=list)
     tests_per_task: dict[str, int] = field(default_factory=dict)
+    # Whose tests each violation is about: a task id, or "" for tests outside
+    # the plan and failures of the run as a whole. The test fixer is judged by
+    # this: problems in other tasks' tests mean its change broke them.
+    owners: dict[str, set[str]] = field(default_factory=dict)
+
+    def violation(self, owner: str, text: str) -> None:
+        self.violations.append(text)
+        self.owners.setdefault(owner, set()).add(text)
 
 
 def outside_plan_tests(root: Path, cfg: Config, plan: Plan) -> list[str]:
+    """Test files under test_dirs that no task owns (`root`: the tree to look in)."""
     planned = set(plan.all_tests())
     out = []
     for p in gitutil.listed_files(root):
@@ -89,23 +98,32 @@ def prior_state(root: Path, plan: Plan, plan_path: str) -> tuple[set[str], set[s
 
 
 def verify_red(
-    root: Path, cfg: Config, plan: Plan, implemented: set[str] | None = None, reopened: set[str] | None = None
+    root: Path,
+    cfg: Config,
+    plan: Plan,
+    implemented: set[str] | None = None,
+    reopened: set[str] | None = None,
+    cwd: Path | None = None,
+    env: dict | None = None,
 ) -> VerifyResult:
+    """cwd: run in a worktree of root instead of root itself (the test fixer's)."""
     res = VerifyResult(ok=False)
+    where_run = cwd or root
     implemented = implemented or set()
     # Tests that run against real code, not a stub: they only have to show
     # the change is needed — at least one fails, for whatever reason.
     must_fail = (reopened or set()) | {t.id for t in plan.tasks if t.fix and t.id not in implemented}
-    outside = outside_plan_tests(root, cfg, plan)
+    outside = outside_plan_tests(where_run, cfg, plan)
     all_tests = plan.all_tests() + outside
     adapter = adapters.get(cfg["runner"])
-    report = adapter.run_detailed(cfg["test_cmd"], all_tests, root=root, cwd=root, timeout=cfg["test_timeout"])
+    report = adapter.run_detailed(cfg["test_cmd"], all_tests, root=root, cwd=where_run, timeout=cfg["test_timeout"], env=env)
 
     if report.fatal:
-        res.violations.append(report.fatal)
+        res.violation("", report.fatal)
         return res
+    owner_of = {p: t.id for t in plan.tasks for p in t.tests}
     for f, why in sorted(report.collection_errors.items()):
-        res.violations.append(f"{f}: does not import/collect — {why}")
+        res.violation(owner_of.get(f, ""), f"{f}: does not import/collect — {why}")
 
     by_file = report.by_file()
     red_ex = cfg["red_exceptions"]
@@ -115,32 +133,34 @@ def verify_red(
         for f in task.tests:
             cases = by_file.get(f, [])
             if not cases and f not in report.collection_errors:
-                res.violations.append(f"task {task.id}: {f} contributed no tests")
+                res.violation(task.id, f"task {task.id}: {f} contributed no tests")
             for c in cases:
                 count += 1
                 where = f"task {task.id} (wave {task.wave}): {c.file}::{c.name}"
                 if task.id in must_fail:
                     if c.outcome == SKIPPED:
-                        res.violations.append(f"{where} — skipped ({c.message}); a skipped test proves nothing")
+                        res.violation(task.id, f"{where} — skipped ({c.message}); a skipped test proves nothing")
                     elif c.outcome in (FAILED, ERROR) and c.phase != "teardown":
                         failing += 1
                 elif task.wave == 0 or task.id in implemented:
                     if c.outcome != PASSED:
                         why = "wave 0 is written in full" if task.wave == 0 else "this task was already merged"
-                        res.violations.append(f"{where} — {why}, its tests must pass; got {c.outcome}: {c.message}")
+                        res.violation(task.id, f"{where} — {why}, its tests must pass; got {c.outcome}: {c.message}")
                 elif c.outcome == PASSED:
-                    res.violations.append(f"{where} — passes against the stub, so it does not constrain the behavior; tighten the test")
+                    res.violation(task.id, f"{where} — passes against the stub, so it does not constrain the behavior; tighten the test")
                 elif c.outcome == SKIPPED:
-                    res.violations.append(f"{where} — skipped ({c.message}); a skipped test proves nothing")
+                    res.violation(task.id, f"{where} — skipped ({c.message}); a skipped test proves nothing")
                 elif not _is_red(c, red_ex):
                     kind = c.exc_type or "an assertion"
                     phase = f" in {c.phase}" if c.phase != "call" else ""
-                    res.violations.append(
+                    res.violation(
+                        task.id,
                         f"{where} — fails with {kind}{phase}, not {'/'.join(red_ex)}; it would stay red however good the code is: {c.message}"
                     )
         if task.id in must_fail and count and not failing:
             kind = "fix task" if task.fix else "reopened task (its tests changed since it merged)"
-            res.violations.append(
+            res.violation(
+                task.id,
                 f"task {task.id}: {kind}, but none of its tests fails against the current code — nothing shows the change is needed"
             )
         res.tests_per_task[task.id] = count
@@ -155,7 +175,7 @@ def verify_red(
     for f in outside:
         for c in by_file.get(f, []):
             if c.outcome not in (PASSED, SKIPPED):
-                res.violations.append(f"outside the plan: {c.file}::{c.name} — existing tests must pass before the lock; got {c.outcome}: {c.message}")
+                res.violation("", f"outside the plan: {c.file}::{c.name} — existing tests must pass before the lock; got {c.outcome}: {c.message}")
     if outside:
         res.lines.append(f"outside the plan: {len(outside)} file(s)")
 

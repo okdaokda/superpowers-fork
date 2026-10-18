@@ -7,6 +7,11 @@
       merges       one by one, plan order: lock pin → check_lock(branch) → scope →
                    merge --no-ff → regression tests on main (wave 0 + merged tasks +
                    tests outside the plan) → keep or roll back
+      test fixes   a task stuck with the strong model blaming a test: a fresh
+                   independent draft runs that test first. Passes there → the test
+                   is fine, the worker gets another round. Fails there too → the
+                   test fixer (test_fix_model) may repair it; the script checks
+                   the repair, relocks, and the task runs again (_fix_tests)
       stop         if any task of the wave ended in a problem status
 
     task loop      run its tests (exit code decides) → if red: a worker turn →
@@ -26,17 +31,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import gitutil, lock, paths, runner, worker
+from . import draft, gitutil, lessons, lock, paths, runner, testfix, worker
 from .config import Config
 from .gitutil import LOCK_TAG
 from .plan import Plan, Task
 from .report import PROBLEM_STATUSES, Report
-from .verify import outside_plan_tests
+from .verify import outside_plan_tests, prior_state, verify_red
+
+NOTE_DRAFT_PASSED = (
+    "Before this round the pipeline checked your task's tests against an independent implementation written from "
+    "the spec alone, without seeing the tests: they pass on it. So the tests are satisfiable and the spec can be "
+    "met — the problem is in this branch's code. Re-read the spec and the plan's Behavior and Edge cases, compare "
+    "them with what the code does on the failing test, and fix the code. Don't work around the test."
+)
 
 EXIT_DONE, EXIT_STOPPED, EXIT_USAGE, EXIT_PAUSED = 0, 1, 2, 3
 
@@ -90,7 +104,7 @@ class Orchestrator:
             blob = gitutil.show(self.root, f"{self.cfg['main_branch']}:{self.plan_path}")
             if blob is None or hashlib.sha256(blob).hexdigest() != manifest.get("plan_sha256"):
                 problems.append(f"{self.plan_path} on {self.cfg['main_branch']} differs from the plan that was locked (plan_sha256)")
-        ours = {(self.wt_dir / f"task-{t.id}").resolve() for t in self.plan.tasks}
+        ours = {(self.wt_dir / f"{kind}-{t.id}").resolve() for t in self.plan.tasks for kind in ("task", "testfix")}
         for w in gitutil.worktrees(self.root):
             p = Path(w["worktree"]).resolve()
             if p != self.root.resolve() and p not in ours:
@@ -151,6 +165,7 @@ class Orchestrator:
                 if tasks:
                     self._run_wave(wave, tasks)
                     self._merge_wave(wave, tasks)
+                self._fix_tests(wave)
                 problems = {
                     t.id: self.report.task(t.id)["status"]
                     for t in self.plan.tasks_in(wave)
@@ -284,16 +299,24 @@ class Orchestrator:
             self._say(f"task {tid}: green")
             return
 
+        # A round starts afresh after each test-fix step (_fix_tests): the
+        # limits count this round's turns only, and its first prompt says why.
+        rnd = rep.task(tid).get("round", 0)
+        note = rep.task(tid).get("round_note", "") if rnd else ""
+        this_round = [a for a in rep.task(tid)["attempts"] if a.get("round", 0) == rnd]
         digest = [a["tried"] for a in rep.task(tid)["attempts"] if a.get("tried")]
         tail = runner.tail(res.output, self.cfg["log_tail_lines"])
-        worker_turns = sum(1 for a in rep.task(tid)["attempts"] if not a.get("escalation"))
+        worker_turns = sum(1 for a in this_round if not a.get("escalation"))
         session, since_fresh = "", 0
 
         # Cheap model: resume the same session for a few turns, then start over
         # with a digest so stale failure logs don't crowd its context.
         while worker_turns < self.cfg["max_iterations"]:
             fresh = not session or since_fresh >= self.cfg["fresh_session_every"]
-            prompt = worker.first_prompt(task, self.plan, self._test_command(task, wt), tail, digest) if fresh else worker.resume_prompt(tail)
+            prompt = (
+                worker.first_prompt(task, self.plan, self._test_command(task, wt), tail, digest, note=note)
+                if fresh else worker.resume_prompt(tail)
+            )
             outcome = self._attempt(task, wt, env, log_dir, prompt, self.cfg["worker_model"], "" if fresh else session, escalation=False)
             if outcome is None:
                 return  # paused
@@ -309,30 +332,43 @@ class Orchestrator:
                 return
             tail = runner.tail(res.output, self.cfg["log_tail_lines"])
 
-        # Strong model, fresh sessions, with every log.
+        # Strong model, fresh sessions, with every log — a copy outside the
+        # repository: the main checkout's .pipeline/logs is closed to every
+        # session (it holds independent drafts a session must not copy).
         rep.update_task(tid, escalated=True)
         self._say(f"task {tid}: still red after {worker_turns} iteration(s); escalating to {self.cfg['escalation_model']}")
         hypothesis = ""
-        esc_turns = sum(1 for a in rep.task(tid)["attempts"] if a.get("escalation"))
+        esc_turns = sum(1 for a in this_round if a.get("escalation"))
         session, since_fresh = "", 0
-        while esc_turns < self.cfg["escalation_iterations"]:
-            fresh = not session or since_fresh >= self.cfg["fresh_session_every"]
-            prompt = worker.escalation_prompt(task, self.plan, self._test_command(task, wt), tail, digest, log_dir) if fresh else worker.resume_prompt(tail)
-            outcome = self._attempt(task, wt, env, log_dir, prompt, self.cfg["escalation_model"], "" if fresh else session, escalation=True)
-            if outcome is None:
-                return
-            turn, res = outcome
-            esc_turns += 1
-            session = turn.session_id or session
-            since_fresh = 1 if fresh else since_fresh + 1
-            hypothesis = turn.line("HYPOTHESIS") or hypothesis
-            if turn.line("TRIED"):
-                digest.append(turn.line("TRIED"))
-            if res.rc == 0:
-                rep.update_task(tid, status="green")
-                self._say(f"task {tid}: green after escalation")
-                return
-            tail = runner.tail(res.output, self.cfg["log_tail_lines"])
+        scratch = Path(tempfile.mkdtemp(prefix=f"tdd-esc-{tid}-")).resolve()
+        try:
+            while esc_turns < self.cfg["escalation_iterations"]:
+                logs = worker.copy_logs(log_dir, scratch)
+                fresh = not session or since_fresh >= self.cfg["fresh_session_every"]
+                prompt = (
+                    worker.escalation_prompt(task, self.plan, self._test_command(task, wt), tail, digest, logs, note=note)
+                    if fresh else worker.resume_prompt(tail)
+                )
+                outcome = self._attempt(
+                    task, wt, env, log_dir, prompt, self.cfg["escalation_model"], "" if fresh else session,
+                    escalation=True, add_dirs=[logs],
+                )
+                if outcome is None:
+                    return
+                turn, res = outcome
+                esc_turns += 1
+                session = turn.session_id or session
+                since_fresh = 1 if fresh else since_fresh + 1
+                hypothesis = turn.line("HYPOTHESIS") or hypothesis
+                if turn.line("TRIED"):
+                    digest.append(turn.line("TRIED"))
+                if res.rc == 0:
+                    rep.update_task(tid, status="green")
+                    self._say(f"task {tid}: green after escalation")
+                    return
+                tail = runner.tail(res.output, self.cfg["log_tail_lines"])
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
         doubts = [a["test_doubt"] for a in rep.task(tid)["attempts"] if a.get("test_doubt")]
         rep.update_task(
@@ -340,10 +376,33 @@ class Orchestrator:
             status="stuck",
             hypothesis=hypothesis or "none given",
             detail=("test doubts: " + " | ".join(doubts)) if doubts else "",
+            last_tail=tail,
         )
         self._say(f"task {tid}: STUCK — hypothesis: {hypothesis or 'none given'}")
 
-    def _attempt(self, task, wt, env, log_dir, prompt, model, session, escalation):
+    def _turn_with_backoff(self, task, cmd, prompt, cwd, env, log_dir, n, role, add_dirs):
+        """Run one turn, waiting out rate limits. None if the task got paused."""
+        rep = self.report
+        tid = task.id
+        waited, k = 0, 0
+        while True:
+            turn = worker.run_turn(cmd, prompt, cwd, env, self.cfg["worker_timeout"], role=role, add_dirs=add_dirs)
+            if not turn.rate_limited:
+                return turn
+            backoff = self.cfg["rate_limit_backoff"] or [60]
+            delay = backoff[min(k, len(backoff) - 1)]
+            k += 1
+            if waited + delay > self.cfg["rate_limit_max_wait"]:
+                rep.update_task(tid, status="paused", detail=f"rate limited; waited {waited}s in total. Resume later with orchestrate.")
+                self._say(f"task {tid}: paused — still rate limited after {waited}s")
+                return None
+            self._say(f"task {tid}: rate limited, waiting {delay}s (not counted as an attempt)")
+            with (log_dir / "rate-limit.log").open("a", encoding="utf-8") as f:
+                f.write(f"{_now()} {role} {n}: waiting {delay}s: {turn.result[:200]!r}\n")
+            self.sleep(delay)
+            waited += delay
+
+    def _attempt(self, task, wt, env, log_dir, prompt, model, session, escalation, add_dirs=None):
         """One counted worker turn plus the test run after it.
 
         Returns (turn, test_result), or None if the task got paused by rate limits.
@@ -358,27 +417,14 @@ class Orchestrator:
             session=session,
             settings_path=self.settings_path,
             test_command=self._test_command(task, wt),
-            add_dirs=[log_dir] if escalation else [],
+            add_dirs=add_dirs or [],
         )
         turn_env = dict(env, TDD_ITERATION=str(n), TDD_MODEL=model, TDD_SESSION=session, TDD_ESCALATION="1" if escalation else "0")
-
-        waited, k = 0, 0
-        while True:
-            turn = worker.run_turn(cmd, prompt, wt, turn_env, self.cfg["worker_timeout"])
-            if not turn.rate_limited:
-                break
-            backoff = self.cfg["rate_limit_backoff"] or [60]
-            delay = backoff[min(k, len(backoff) - 1)]
-            k += 1
-            if waited + delay > self.cfg["rate_limit_max_wait"]:
-                rep.update_task(tid, status="paused", detail=f"rate limited; waited {waited}s in total. Resume later with orchestrate.")
-                self._say(f"task {tid}: paused — still rate limited after {waited}s")
-                return None
-            self._say(f"task {tid}: rate limited, waiting {delay}s (not counted as an attempt)")
-            with (log_dir / "rate-limit.log").open("a", encoding="utf-8") as f:
-                f.write(f"{_now()} iteration {n}: waiting {delay}s: {turn.result[:200]!r}\n")
-            self.sleep(delay)
-            waited += delay
+        turn = self._turn_with_backoff(
+            task, cmd, prompt, wt, turn_env, log_dir, n, "escalation" if escalation else "worker", add_dirs or []
+        )
+        if turn is None:
+            return None
 
         (log_dir / f"iter-{n:02d}.worker.json").write_text(turn.raw or turn.result, encoding="utf-8")
         if turn.stderr:
@@ -390,6 +436,7 @@ class Orchestrator:
             tid,
             {
                 "n": n,
+                "round": rep.task(tid).get("round", 0),
                 "model": model,
                 "escalation": escalation,
                 "session": session or "(fresh)",
@@ -465,6 +512,195 @@ class Orchestrator:
                     continue
             self._say(f"task {tid}: merged into {main}")
             self._cleanup(task)
+
+    # ------------------------------------------------------------ test fixes
+
+    def _test_candidates(self, wave: int) -> list[Task]:
+        out = []
+        for t in self.plan.tasks_in(wave):
+            st = self.report.task(t.id)
+            if st["status"] != "stuck" or not st.get("hypothesis", "").strip().lower().startswith("test"):
+                continue
+            if st.get("test_fix_state") in ("declined", "rejected"):
+                continue
+            if st.get("test_fix_rounds", 0) >= self.cfg["max_test_fixes"]:
+                if "limit" not in st.get("detail", ""):
+                    self.report.update_task(t.id, detail=(
+                        f"test fix limit reached ({self.cfg['max_test_fixes']} round(s), max_test_fixes); "
+                        + st.get("detail", "")).strip("; "))
+                continue
+            out.append(t)
+        return out
+
+    def _fix_tests(self, wave: int) -> None:
+        """Between waves, nothing else running: repair blamed tests, rerun their tasks.
+
+        Each candidate gets an independent draft first. The test fixer is only
+        asked when the test fails on the worker's code *and* on the draft —
+        and even then the script, not the fixer, decides what is accepted.
+        """
+        while True:
+            again = []
+            for task in self._test_candidates(wave):
+                self.check_pin(f"before the test-fix step of task {task.id}")
+                if self._test_fix_round(task):
+                    again.append(task)
+                if self.report.task(task.id)["status"] == "fix_regression":
+                    return
+            if not again:
+                return
+            self._run_wave(wave, again)
+            self._merge_wave(wave, again)
+
+    def _test_fix_round(self, task: Task) -> bool:
+        """One round for a stuck task. True if the task should run again."""
+        rep = self.report
+        tid = task.id
+        st = rep.task(tid)
+        rnd = st.get("test_fix_rounds", 0) + 1
+        log_dir = self.root / st["log_dir"]
+        implemented, reopened = prior_state(self.root, self.plan, self.plan_path)
+        changes_code = task.fix or tid in reopened
+
+        # 0. An independent draft of this task, on main as it is, against the locked tests.
+        self._say(f"task {tid}: the strong model blames a test; checking it on an independent draft first")
+        d = draft.draft_one(self.root, self.cfg, self.plan, task, log_dir / f"draft-{rnd}", changes_code,
+                            log=self._say, sleep=self.sleep)
+        rep.add_tokens(tid, d.tokens)
+        check = {"round": rnd, "passed": d.ok, "failures": d.failures.get(tid, []), "errors": d.errors}
+        rep.append(tid, "draft_checks", check)
+        if d.errors or (not d.ok and not d.failures):
+            rep.update_task(tid, test_fix_state="rejected", detail=(
+                "the independent draft could not be made or run, so the test was not judged: "
+                + "; ".join(d.errors + d.lines)[:500]))
+            self._say(f"task {tid}: independent draft failed to run — left stuck")
+            return False
+        if d.ok:
+            rep.update_task(
+                tid, status="pending", round=st.get("round", 0) + 1, test_fix_rounds=rnd, round_note=NOTE_DRAFT_PASSED,
+                detail="the test passes on an independent implementation — the error is in the worker's code; another worker round",
+            )
+            self._say(f"task {tid}: its tests pass on an independent draft — the code is at fault; another worker round")
+            return True
+
+        # 1-2. The fixer, in a worktree of main, with copies of the logs (drafts included).
+        wt = self._testfix_worktree(task)
+        scratch = Path(tempfile.mkdtemp(prefix=f"tdd-fix-{tid}-")).resolve()
+        try:
+            logs = worker.copy_logs(log_dir, scratch, include_drafts=True)
+            text = testfix.prompt(
+                task, self.plan, worker_tree=(self.wt_dir / f"task-{tid}").resolve(), logs_copy=logs,
+                hypothesis=st.get("hypothesis", ""), worker_tail=st.get("last_tail", ""),
+                draft_tail=runner.tail(d.output, self.cfg["log_tail_lines"]), earlier=st.get("test_fixes", []),
+            )
+            (log_dir / f"testfix-{rnd}.prompt.md").write_text(text, encoding="utf-8")
+            add = [logs, (self.wt_dir / f"task-{tid}").resolve()]
+            cmd = worker.build_command(self.cfg, model=self.cfg["test_fix_model"], session="", settings_path=self.settings_path,
+                                       test_command=None, add_dirs=add)
+            env = dict(self._main_env(wt), TDD_TASK_ID=tid, TDD_MODEL=self.cfg["test_fix_model"], TDD_ITERATION=str(rnd),
+                       TDD_SESSION="", TDD_ESCALATION="0")
+            turn = self._turn_with_backoff(task, cmd, text, wt, env, log_dir, rnd, "test_fix", add)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        if turn is None:
+            return False  # paused
+        rep.add_tokens(tid, turn.tokens)
+        (log_dir / f"testfix-{rnd}.worker.json").write_text(turn.raw or turn.result, encoding="utf-8")
+        ans = testfix.parse(turn)
+        files = testfix.changed(wt)
+        diff = gitutil.git(wt, "diff", "--cached").stdout.decode(errors="replace")
+        (log_dir / f"testfix-{rnd}.diff").write_text(diff, encoding="utf-8")
+        record = {"n": rnd, "kind": ans.kind, "what": ans.what, "why": ans.why, "spec": ans.spec,
+                  "self_check": ans.self_check, "lesson": ans.lesson, "files": files}
+
+        # 3. The script's checks.
+        if not ans.blames_test:
+            rep.update_task(tid, test_fix_rounds=rnd, test_fix_state="declined",
+                            test_fix_verdict=f"{ans.verdict or 'missing'} — {ans.why or 'no reason given'}",
+                            detail=f"the test fixer kept the test (VERDICT {ans.verdict or 'missing'}): {ans.why}"[:500])
+            self._say(f"task {tid}: the test fixer says the test is right — left stuck")
+            self._remove_testfix(task)
+            return False
+        bad = testfix.problems(ans, files, self.cfg, self.plan, self.plan_path)
+        vr = None
+        if not bad:
+            vr = verify_red(self.root, self.cfg, self.plan, implemented, reopened, cwd=wt, env=self._main_env(wt))
+            others = {o: v for o, v in vr.owners.items() if o != tid}
+            if others:
+                lines = [x for v in others.values() for x in sorted(v)]
+                record.update(rejected="regression: " + "; ".join(lines)[:800])
+                rep.append(tid, "test_fixes", record)
+                rep.update_task(tid, status="fix_regression", test_fix_rounds=rnd, test_fix_state="rejected", detail=(
+                    "the test fix broke other tests (wave 0, merged tasks or tests outside the plan), so it was not "
+                    f"applied; main and the lock are untouched. Its worktree: {wt}. " + "; ".join(lines)[:500]))
+                self._say(f"task {tid}: FIX_REGRESSION — the test fix broke other tests; nothing applied")
+                return False
+            bad += sorted(vr.owners.get(tid, set()))
+            locked = ((lock.locked_manifest(self.root) or {}).get("tests_per_task") or {}).get(tid, 0)
+            if vr.tests_per_task.get(tid, 0) < locked:
+                bad.append(f"the task now has {vr.tests_per_task.get(tid, 0)} test(s), the lock recorded {locked} — a fix doesn't remove tests")
+        if bad:
+            record.update(rejected="; ".join(bad)[:800])
+            rep.append(tid, "test_fixes", record)
+            rep.update_task(tid, test_fix_rounds=rnd, test_fix_state="rejected",
+                            detail=f"test fix rejected by the script, nothing applied (worktree kept: {wt}): " + "; ".join(bad)[:500])
+            self._say(f"task {tid}: test fix REJECTED — " + "; ".join(bad)[:300])
+            return False
+
+        # 4-5. Apply on main, add the lesson, relock, re-pin.
+        with self.git_lock:
+            gitutil.git(wt, "commit", "-q", "--no-verify", "-m",
+                        f"Test: Task {tid}: test repaired by the pipeline (round {rnd}, {ans.kind}) — {ans.what[:120]}")
+            gitutil.git(self.root, "merge", "-q", "--ff-only", f"testfix/{tid}")
+            lessons.append(self.root, title=ans.what[:80] or f"Test of task {tid}", task=tid, what=ans.why,
+                           rule=ans.lesson, source=f"test fix round {rnd} by the orchestrator ({ans.kind})")
+            gitutil.git(self.root, "add", "--", lessons.LESSONS_REL)
+            gitutil.git(self.root, "commit", "-q", "--no-verify", "-m",
+                        f"Docs: Task {tid}: lesson from the test fix (round {rnd})")
+            fix_commit = gitutil.out(self.root, "rev-parse", "HEAD~1")
+            old, new = lock.relock(self.root, self.cfg, self.plan, self.plan_path, vr.tests_per_task, {
+                "kind": "test_fix", "task": tid, "round": rnd, "commit": fix_commit, "files": files,
+                "what": ans.what, "why": ans.why, "spec": ans.spec, "self_check": ans.self_check, "fix_kind": ans.kind,
+                "summary": f"a test fix in task {tid}",
+            })
+            self.lock_commit = new  # the barrier accepts this move, and only this one
+            self.report.set(lock_commit=new)
+            self.report.data.setdefault("relocks", []).append({"from": old, "to": new, "task": tid, "kind": "test_fix", "at": _now()})
+            self.report.save()
+        record.update(commit=fix_commit, lock_from=old, lock_to=new)
+        rep.append(tid, "test_fixes", record)
+        rep.update_task(
+            tid, status="pending", round=st.get("round", 0) + 1, test_fix_rounds=rnd,
+            round_note=f"The pipeline repaired this task's test ({ans.kind}): {ans.what} Why: {ans.why} "
+                       "Your branch now has the repaired test; your code is kept.",
+            detail=f"test repaired (round {rnd}): {ans.what}",
+        )
+        self._say(f"task {tid}: test repaired ({ans.kind}) and relocked {old[:10]} → {new[:10]}; running the task again")
+        self._remove_testfix(task)
+        return True
+
+    def _testfix_worktree(self, task: Task) -> Path:
+        wt = self.wt_dir / f"testfix-{task.id}"
+        with self.git_lock:
+            self._remove_testfix(task, locked=True)
+            self.wt_dir.mkdir(parents=True, exist_ok=True)
+            gitutil.git(self.root, "worktree", "add", "-q", "-B", f"testfix/{task.id}", str(wt), self.cfg["main_branch"])
+        return wt
+
+    def _remove_testfix(self, task: Task, locked: bool = False) -> None:
+        wt = self.wt_dir / f"testfix-{task.id}"
+
+        def go():
+            if wt.exists():
+                gitutil.git(self.root, "worktree", "remove", "--force", str(wt), check=False)
+            gitutil.git(self.root, "worktree", "prune", check=False)
+            gitutil.git(self.root, "branch", "-q", "-D", f"testfix/{task.id}", check=False)
+
+        if locked:
+            go()
+        else:
+            with self.git_lock:
+                go()
 
     def _cleanup(self, task: Task) -> None:
         wt = self.wt_dir / f"task-{task.id}"
