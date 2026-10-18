@@ -1,6 +1,6 @@
 {
-  "name": "superpowers-dev",
-  "description": "Development marketplace for Superpowers core skills library",
+  "name": "superpowers-fork",
+  "description": "Local marketplace for Vova's Superpowers fork",
   "owner": {
     "name": "Jesse Vincent",
     "email": "jesse@fsck.com"
@@ -8,8 +8,8 @@
   "plugins": [
     {
       "name": "superpowers",
-      "description": "Core skills library for Claude Code: TDD, debugging, collaboration patterns, and proven techniques",
-      "version": "6.2.0",
+      "description": "Vova's fork of Superpowers 6.2.0: Opus 5 rework + TDD pipeline",
+      "version": "6.2.0-vova.1",
       "source": "./",
       "author": {
         "name": "Jesse Vincent",
