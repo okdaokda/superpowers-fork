@@ -28,6 +28,21 @@ commits.
 **Save plans to:** `docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md`
 - (User preferences for plan location override this default)
 
+## Execution Mode Comes First
+
+Settle how the plan will be executed before writing it, because the mode
+decides the plan's form. Plans for subagent-driven or inline execution carry
+real test code and, where it helps, implementation code. A plan for the TDD
+pipeline carries no code at all (see "Plan Form for the TDD Pipeline"): its
+workers read the plan, and code in it gets copied instead of written against
+the tests — the strong model pays for the same code twice, and the tests stop
+checking an independent implementation.
+
+The mode is already known if your human partner named it, the spec says so,
+or the repository has a `pipeline.yaml` (the pipeline was set up here). If
+none of these holds, ask once, before writing — one line on what each mode
+costs, as in the handoff below, and wait for the answer.
+
 ## Scope Check
 
 If the spec covers multiple independent subsystems, it should have been broken into sub-project specs during brainstorming. If it wasn't, suggest breaking this into separate plans — one per subsystem. Each plan should produce working, testable software on its own.
@@ -192,6 +207,59 @@ race on them, and a worker adding a dependency changes every other task's
 environment). If a task in a later wave seems to need a shared file, the
 change belongs in wave 0 — move it there.
 
+## Plan Form for the TDD Pipeline
+
+In the pipeline, write-tests turns the plan into locked tests on the
+strongest model, and cheap workers then write the code until those tests
+pass. The plan's job is the decisions both of them need — never the code
+either of them writes. Each task carries:
+
+````markdown
+### Task N: [Component Name] (wave W)
+
+**Files:** `calc/parser.py` (Test: `tests/test_parser.py`)
+
+**Interfaces:**
+- Consumes: `CalcError`, `DivisionByZeroError` from `calc/errors.py` (Task 1)
+- Produces: `evaluate(text: str) -> int | float`
+
+**Behavior:**
+- Operators `+ - * /`, parentheses, unary sign; `*` and `/` bind tighter;
+  left-associative. `/` is true division and returns `float`.
+- Whitespace between tokens is ignored; anything else unknown is an error.
+
+**Edge cases and errors** (exact type and message from the spec):
+- empty or whitespace-only input → `ParseError("пустое выражение")`
+- `1 / 0` → `DivisionByZeroError("деление на ноль")`
+- result not finite → `CalcError("число слишком большое")`
+
+**Test cases** (write-tests turns these into the locked tests):
+| case | input | expected |
+|---|---|---|
+| precedence | `2 + 3*4` | `14` |
+| parentheses | `(2 + 3)*4` | `20` |
+| unary minus | `-3 + 1` | `-2` |
+| empty | `"   "` | `ParseError("пустое выражение")` |
+````
+
+What stays out, and why:
+
+- **No implementation code** — no bodies, no "minimal implementation" step.
+  A worker that finds code in its task copies it. If the spec mandates an
+  approach ("recursive descent", "no `eval`"), say it in words under
+  Behavior; the worker writes the code.
+- **No test code.** The test-case table holds the decisions — inputs and
+  exact expected values from the spec; write-tests writes the code once, in
+  the right files, with stubs. Code here would be written twice.
+- **No TDD steps or commit steps.** The pipeline runs red, green and the
+  commits itself.
+
+The header's agentic-workers line becomes
+`> **Executed by the TDD pipeline:** superpowers:write-tests, then superpowers:orchestrate. No code in this plan by design.`
+The Review Focus inputs become rows in the owning task's test-case table.
+`plan.json` is the same as for any plan. Signatures in Interfaces are the
+only code-shaped lines, and they are exact.
+
 ## No Placeholders
 
 Every step must contain the actual content an engineer needs. These are **plan failures** — never write them:
@@ -222,21 +290,33 @@ entry with the same files and tests, and
 exits 0. It checks what a read-through misses: overlapping files within a
 wave, a test file listed as editable, a shared file outside wave 0.
 
+**5. TDD pipeline plans: no code.** Search the plan for code blocks. Only
+signatures in Interfaces and the JSON may remain; a function body or a test
+function is a decision the tests or the worker should make — turn it back
+into Behavior lines and test-case rows. Then check every Behavior and
+Edge-case line has a test-case row that pins it; a rule with no row is one a
+worker is free to skip.
+
 If you find issues, fix them inline. No need to re-review — just fix and move on. If you find a spec requirement with no task, add the task.
 
 ## Execution Handoff
 
-After saving the plan, offer execution choice:
+The mode was settled before writing (see "Execution Mode Comes First"), so
+this is a review gate, not a menu:
 
-**"Plan complete and saved to `docs/superpowers/plans/<filename>.md` (+ `.plan.json`). Three execution options:**
+**"Plan complete and saved to `docs/superpowers/plans/<filename>.md` (+ `.plan.json`), written for <mode>. Please review it before we start."**
+
+The modes, for the question asked up front:
 
 **1. Subagent-Driven (recommended)** - I dispatch a fresh subagent per task, review between tasks, fast iteration
 
 **2. Inline Execution** - Execute tasks in this session using executing-plans, batch execution with checkpoints
 
-**3. TDD pipeline** - I write all the tests now and lock them; then cheap workers implement wave by wave in parallel worktrees until a script sees the tests pass, and branches merge one by one behind checks
+**3. TDD pipeline** - The plan holds interfaces, behavior and test cases, no code; I then write all the tests and lock them, and cheap workers implement wave by wave in parallel worktrees until a script sees the tests pass, with branches merged one by one behind checks
 
-**Which approach?"**
+If your human partner switches to the TDD pipeline after a plan written
+for option 1 or 2, rewrite its tasks in pipeline form first — handing a
+plan full of code to the pipeline pays for that code again.
 
 **If Subagent-Driven chosen:** use superpowers:subagent-driven-development —
 fresh subagent per task, two-stage review.
@@ -245,6 +325,7 @@ fresh subagent per task, two-stage review.
 with checkpoints.
 
 **If TDD pipeline chosen:** use superpowers:write-tests — it writes and locks
-the tests, then hands off to superpowers:orchestrate. It fits plans whose
+the tests, then hands off to superpowers:orchestrate. It fits work whose
 tasks are well pinned by tests; when much of a task's quality lives outside
-what a test can check (UX, prose, architecture), say so and suggest option 1.
+what a test can check (UX, prose, architecture), say so when the mode is
+being chosen and suggest option 1.

@@ -59,8 +59,10 @@ Fakes for external services belong to wave 0 as well — see the next section.
 
 ## Waves 1+: Tests and Stubs Only
 
-For each task, write its tests into exactly the files its `tests` lists,
-from the spec and the plan's test steps. Then add stubs in the task's own
+For each task, write its tests into exactly the files its `tests` lists:
+every row of the task's test-case table, every Behavior and Edge-case line,
+with the spec's exact values. The plan deliberately holds no test code — the
+table is the decision, the code is yours to write once. Then add stubs in the task's own
 `files` so the tests import: the real signatures, bodies that
 `raise NotImplementedError`. Stubs carry no logic, not even the easy part —
 a stub that already returns the right answer for one case turns that
