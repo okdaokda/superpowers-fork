@@ -1,95 +1,88 @@
 ---
 name: requesting-code-review
-description: Use when completing tasks, implementing major features, or before merging to verify work meets requirements
+description: Use when completing a substantial feature or before merging, to get a fresh-eyes review of a change set large enough that reading it yourself would crowd out the work
 ---
 
 # Requesting Code Review
 
-Dispatch a code reviewer subagent to catch issues before they cascade. The reviewer gets precisely crafted context for evaluation — never your session's history.
+A reviewer that never saw the change being written catches things the author
+can't: assumptions that felt obvious while building, and the gap between what
+the plan asked for and what the code does. The value is the fresh context, not
+the second opinion as such.
 
-**Core principle:** Review early, review often.
+## Review it yourself or dispatch a reviewer
 
-## When to Request Review
+Both are real options, and the size of the change decides.
 
-**Mandatory:**
-- After each task in subagent-driven development
-- After completing major feature
-- Before merge to main
+**Read it yourself** when the diff is small enough that reading it costs less
+than briefing someone else — a few files, a contained change, work you can hold
+in your head. This is the common case. Delegating here spends a full context
+setup to save you a two-minute read.
 
-**Optional but valuable:**
-- When stuck (fresh perspective)
-- Before refactoring (baseline check)
-- After fixing complex bug
+**Dispatch a reviewer subagent** when the change is large enough that reading it
+end-to-end would crowd out the work you still have to do, or when you've been
+deep in the change long enough that your own reading has stopped being fresh.
+Multi-file features and pre-merge passes over a long branch are the cases that
+earn it.
 
-## How to Request
+If you're unsure, read it yourself — that's the cheaper mistake.
 
-**1. Get git SHAs:**
+## When a review is worth doing at all
+
+- Before merging to main
+- After a feature large enough to have parts that interact
+- When stuck: a reviewer briefed on the symptom sometimes sees it immediately
+- After fixing a bug whose cause you never fully understood
+
+Small, self-contained changes with passing tests don't need a separate review
+step. The judgment call is whether anything in the change is load-bearing enough
+that being wrong about it would be expensive.
+
+## How to dispatch one
+
+**1. Get the SHAs:**
 ```bash
 BASE_SHA=$(git rev-parse HEAD~1)  # or origin/main
 HEAD_SHA=$(git rev-parse HEAD)
 ```
 
-**2. Dispatch code reviewer subagent:**
+**2. Dispatch a `general-purpose` subagent** using the template at
+[code-reviewer.md](code-reviewer.md), filling in:
 
-Dispatch a `general-purpose` subagent, filling the template at [code-reviewer.md](code-reviewer.md)
+- `{DESCRIPTION}` — what you built
+- `{PLAN_OR_REQUIREMENTS}` — what it was supposed to do
+- `{BASE_SHA}` / `{HEAD_SHA}` — the range
 
-**Placeholders:**
-- `{DESCRIPTION}` - Brief summary of what you built
-- `{PLAN_OR_REQUIREMENTS}` - What it should do
-- `{BASE_SHA}` - Starting commit
-- `{HEAD_SHA}` - Ending commit
+Give it crafted context, not your session history: the reviewer should evaluate
+the work product, not retrace your reasoning. Your thought process is exactly
+what a fresh reader isn't supposed to have.
 
-**3. Act on feedback:**
-- Fix Critical issues immediately
-- Fix Important issues before proceeding
-- Note Minor issues for later
-- Push back if reviewer is wrong (with reasoning)
+**3. Ask for coverage, not filtering.** A reviewer told "only report significant
+issues" will investigate thoroughly, find real bugs, and then silently drop the
+ones it judges below the bar — you lose findings you'd have wanted. Ask for
+everything with a confidence and severity attached, and rank afterwards.
+
+**4. Act on what comes back.** Fix what's real, in severity order. Push back with
+reasoning where the reviewer is wrong — a review is input, not a verdict, and
+reviewers misread code too. Where it's right, just fix it.
 
 ## Example
 
 ```
-[Just completed Task 2: Add verification function]
+[Completed a multi-file feature: index verification and repair]
 
-You: Let me request code review before proceeding.
+BASE_SHA=a7981ec  HEAD_SHA=3df7661
 
-BASE_SHA=$(git log --oneline | grep "Task 1" | head -1 | awk '{print $1}')
-HEAD_SHA=$(git rev-parse HEAD)
-
-[Dispatch code reviewer subagent]
-  DESCRIPTION: Added verifyIndex() and repairIndex() with 4 issue types
+[Dispatch reviewer]
+  DESCRIPTION: verifyIndex() and repairIndex(), 4 issue types
   PLAN_OR_REQUIREMENTS: Task 2 from docs/superpowers/plans/deployment-plan.md
-  BASE_SHA: a7981ec
-  HEAD_SHA: 3df7661
 
-[Subagent returns]:
-  Strengths: Clean architecture, real tests
-  Issues:
-    Important: Missing progress indicators
-    Minor: Magic number (100) for reporting interval
-  Assessment: Ready to proceed
+[Returns]
+  Important: no progress indication on long repairs
+  Minor: magic number (100) as reporting interval
+  Assessment: ready to proceed
 
-You: [Fix progress indicators]
-[Continue to Task 3]
+[Fix the progress indication; note the constant; continue]
 ```
 
-## Common Rationalizations
-
-| Excuse | Reality |
-|--------|---------|
-| "I'll just review the diff myself instead of dispatching a reviewer" | You're the coordinator — reviewing the diff inline burns the context window you need to keep driving the work. Dispatch a reviewer subagent: the diff and the evaluation live in its context, and only the findings come back to you. |
-| "The reviewer needs my whole session history to understand the change" | Hand it precisely crafted context, never your session's history. That keeps the reviewer on the work product, not your thought process. |
-
-## Red Flags
-
-**Never:**
-- Skip review because "it's simple"
-- Ignore Critical issues
-- Proceed with unfixed Important issues
-- Argue with valid technical feedback
-
-**If reviewer wrong:**
-- Push back with technical reasoning
-- Show code/tests that prove it works
-- Request clarification
-
-See template at: [code-reviewer.md](code-reviewer.md)
+See the template at: [code-reviewer.md](code-reviewer.md)

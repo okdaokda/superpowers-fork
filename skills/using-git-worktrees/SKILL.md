@@ -77,15 +77,17 @@ Follow this priority order. Explicit user preference always beats observed files
 
 #### Safety Verification (project-local directories only)
 
-**MUST verify directory is ignored before creating worktree:**
+Check that the directory is git-ignored before creating the worktree:
 
 ```bash
 git check-ignore -q .worktrees 2>/dev/null || git check-ignore -q worktrees 2>/dev/null
 ```
 
-**If NOT ignored:** Add to .gitignore, commit the change, then proceed.
+If it isn't ignored, add it to .gitignore and commit that before proceeding.
 
-**Why critical:** Prevents accidentally committing worktree contents to repository.
+An unignored worktree directory puts a full second copy of the tree inside the
+repository, where the next `git add` sweeps it into a commit. It's worth the one
+command to rule out, because cleaning it up afterwards means rewriting history.
 
 #### Create the Worktree
 
@@ -156,12 +158,22 @@ Ready to implement <feature-name>
 | Tests fail during baseline | Report failures + ask |
 | No package.json/Cargo.toml | Skip dependency install |
 
-## Common Rationalizations
+## Four things worth not skipping
 
-| Excuse | Reality |
-|--------|---------|
-| "I'm obviously not in a worktree — no need to check" | Run Step 0. Harness-created isolation and submodules both fool eyeballing; the detection commands settle it. |
-| "`git worktree add` is quicker than hunting for a native tool" | A native tool (e.g. `EnterWorktree`) owns placement, branching, and cleanup. Bypassing it is the #1 mistake — it creates phantom state your harness can't see or manage. |
-| "The worktree directory is surely ignored already" | Run `git check-ignore`. An unignored worktree directory commits the whole tree into the repo. |
-| "Any directory name works" | Explicit instructions beat an existing project-local directory, which beats the `.worktrees/` default. |
-| "The workspace is fresh — baseline tests can wait" | A dirty baseline makes every later failure ambiguous. Run the tests now; proceeding past failures is your human partner's call. |
+**Step 0's detection commands.** Whether you're already in a worktree isn't
+visible by looking — harness-created isolation and submodules both read as
+ordinary checkouts, and the second one is why `GIT_DIR != GIT_COMMON` alone
+isn't the answer. Two commands settle what inspection can't.
+
+**Reaching for a native tool first.** This is the most common mistake here, and
+the damage is invisible at the time: `git worktree add` works fine, and then the
+harness has no record of a workspace it's supposed to manage and clean up.
+A native tool owns placement, branching, and teardown together.
+
+**`git check-ignore`.** One command against a failure mode that requires
+rewriting history to undo.
+
+**The baseline test run.** A suite that was already red before you started makes
+every later failure ambiguous — you can't tell your breakage from the pre-existing
+kind, which is exactly the information you'll want in an hour. If it's red,
+proceeding anyway is your human partner's call to make.

@@ -15,7 +15,10 @@ You write test cases (pressure scenarios with subagents), watch them fail (basel
 
 **Core principle:** If you didn't watch an agent fail without the skill, you don't know if the skill teaches the right thing.
 
-**REQUIRED BACKGROUND:** You MUST understand superpowers:test-driven-development before using this skill. That skill defines the fundamental RED-GREEN-REFACTOR cycle. This skill adapts TDD to documentation.
+This skill assumes superpowers:test-driven-development — it defines the
+RED-GREEN-REFACTOR cycle that everything here adapts to documentation. Read it
+first if the cycle isn't already familiar; the sections below refer to its
+phases by name.
 
 **Official guidance:** For Anthropic's official skill authoring best practices, see anthropic-best-practices.md. This document provides additional patterns and guidelines that complement the TDD-focused approach in this skill.
 
@@ -279,11 +282,18 @@ wc -w skills/path/SKILL.md
 
 **When writing documentation that references other skills:**
 
-Use skill name only, with explicit requirement markers:
-- ✅ Good: `**REQUIRED SUB-SKILL:** Use superpowers:test-driven-development`
-- ✅ Good: `**REQUIRED BACKGROUND:** You MUST understand superpowers:systematic-debugging`
-- ❌ Bad: `See skills/testing/test-driven-development` (unclear if required)
+Use the skill name, and make the relationship explicit — whether the other skill
+is a step in this one, background it assumes, or an alternative:
+
+- ✅ Good: `Use superpowers:test-driven-development to write the failing test`
+- ✅ Good: `This assumes superpowers:systematic-debugging — it defines the phases referenced below`
+- ✅ Good: `If subagents are available, superpowers:subagent-driven-development fits better`
+- ❌ Bad: `See skills/testing/test-driven-development` (is that required, or optional reading?)
 - ❌ Bad: `@skills/testing/test-driven-development/SKILL.md` (force-loads, burns context)
+
+Naming the relationship does the work that `REQUIRED:` was doing, and does it
+more precisely — the reader learns *when* to reach for the other skill, not just
+that it's mandatory.
 
 **Why no @ links:** `@` syntax force-loads files immediately, consuming 200k+ context before you need them.
 
@@ -371,26 +381,23 @@ pptx/
 ```
 When: Reference material too large for inline
 
-## The Iron Law (Same as TDD)
+## Baseline First (Same Logic as TDD)
 
-```
-NO SKILL WITHOUT A FAILING TEST FIRST
-```
+Run the pressure scenario without the skill before you write it, and write down
+what the agent actually did.
 
-This applies to NEW skills AND EDITS to existing skills.
+Skills are behavior-shaping code, and the same argument applies as in TDD: until
+you've seen the baseline failure, you don't know what the skill needs to change.
+Written the other way round, a skill addresses the failure you imagined — which
+is usually a cleaner, more reasonable version of the real one. The verbatim
+rationalizations from a baseline run are the material you can't invent.
 
-Write skill before testing? Delete it. Start over.
-Edit skill without testing? Same violation.
+This holds for edits as much as new skills, and edits are where it's most often
+skipped: a section added to an existing skill changes the behavior of the whole
+file, including parts that were working.
 
-**No exceptions:**
-- Not for "simple additions"
-- Not for "just adding a section"
-- Not for "documentation updates"
-- Don't keep untested changes as "reference"
-- Don't "adapt" while running tests
-- Delete means delete
-
-**REQUIRED BACKGROUND:** The superpowers:test-driven-development skill explains why this matters. Same principles apply to documentation.
+Background: superpowers:test-driven-development explains why watching the
+failure is the load-bearing step. The reasoning carries over to documentation.
 
 ## Testing All Skill Types
 
@@ -441,20 +448,23 @@ Different skill types need different test approaches:
 
 **Success criteria:** Agent finds and correctly applies reference information
 
-## Common Rationalizations for Skipping Testing
+## Why "it's obviously clear" isn't evidence
 
-| Excuse | Reality |
-|--------|---------|
-| "Skill is obviously clear" | Clear to you ≠ clear to other agents. Test it. |
-| "It's just a reference" | References can have gaps, unclear sections. Test retrieval. |
-| "Testing is overkill" | Untested skills have issues. Always. 15 min testing saves hours. |
-| "I'll test if problems emerge" | Problems = agents can't use skill. Test BEFORE deploying. |
-| "Too tedious to test" | Testing is less tedious than debugging bad skill in production. |
-| "I'm confident it's good" | Overconfidence guarantees issues. Test anyway. |
-| "Academic review is enough" | Reading ≠ using. Test application scenarios. |
-| "No time to test" | Deploying untested skill wastes more time fixing it later. |
+The recurring argument for skipping the test is some form of *I can see that
+this is clear*. The trouble is that you're the worst available judge of that:
+you know what the skill means, so you can't read it as someone who doesn't.
+Every ambiguity resolves correctly in your head automatically.
 
-**All of these mean: Test before deploying. No exceptions.**
+Reading a skill and using one are also different acts. A skill can be perfectly
+comprehensible in review and still fail in a session, because comprehension
+isn't what's being tested — what's tested is whether it fires at the right
+moment and shapes the behavior under pressure. Reference skills fail this way
+most often: the content is all present and correct, and the agent still can't
+find the part it needed.
+
+Fifteen minutes of scenario testing is also just cheaper than the alternative,
+which is discovering the gap through an agent that behaved oddly in someone's
+real session and not knowing which of your skills caused it.
 
 ## Match the Form to the Failure
 
@@ -473,77 +483,105 @@ Before writing guidance, classify the baseline failure. The form that bulletproo
 - **No nuance clauses.** "Don't X unless it matters" reopens the negotiation — appending a single nuance clause to a winning recipe degraded it from consistent to noisy in the same wording tests. Express a real exception as its own conditional on an observable predicate.
 - **Exemption clauses don't scope.** "This limit doesn't apply to code blocks" still suppresses code blocks. If part of the output must be exempt, restructure so the rule can't reach it.
 
-## Bulletproofing Skills Against Rationalization
+## Holding a Discipline Rule Under Pressure
 
-Skills that enforce discipline (like TDD) need to resist rationalization. Agents are smart and will find loopholes when under pressure.
+Some skills enforce a discipline — TDD, verification before completion — where
+the baseline failure is an agent that knows the rule and skips it anyway when
+time pressure or sunk cost makes skipping attractive. This section is for that
+case only. For wrong-shaped output or omitted elements, prohibitions backfire;
+use the forms in Match the Form to the Failure.
 
-**Scope:** this toolkit is for discipline failures — an agent that knows the rule and skips it under pressure. For wrong-shaped output or omitted elements, prohibition-based bulletproofing backfires; use the forms in Match the Form to the Failure instead.
+**The load-bearing part is the reason, not the force.** A rule stated with its
+reason survives situations its author never enumerated, because the reader can
+work out whether the reason applies. A rule stated as force covers exactly the
+cases it lists, and reads as noise everywhere else. Current models follow a
+system prompt closely enough that pressure-stacked language now
+*over*-triggers — the skill fires on adjacent situations it was never meant to
+govern, and the fix is always to reduce the force, not to add another clause.
 
-**Psychology note:** Understanding WHY persuasion techniques work helps you apply them systematically. See persuasion-principles.md for research foundation (Cialdini, 2021; Meincke et al., 2025) on authority, commitment, scarcity, social proof, and unity principles.
-
-### Close Every Loophole Explicitly
-
-Don't just state the rule - forbid specific workarounds:
+So: make the rule's cost concrete, and name the specific failure it prevents.
 
 <Bad>
 ```markdown
-Write code before test? Delete it.
+NEVER write code before the test. NO EXCEPTIONS. Violating the letter
+of this rule is violating its spirit.
 ```
+Force with no reason. Covers the listed case and over-fires on the rest.
 </Bad>
 
 <Good>
 ```markdown
-Write code before test? Delete it. Start over.
+Code written before its test doesn't get retrofitted with one — delete it
+and implement fresh from the test.
 
-**No exceptions:**
-- Don't keep it as "reference"
-- Don't "adapt" it while writing tests
-- Don't look at it
-- Delete means delete
+Keeping it as "reference" while you write the test means the test gets
+written to match what the code does, which is the failure TDD exists to
+prevent. Good intentions about staying objective don't survive having the
+implementation on screen.
 ```
+Same requirement, and the reader now knows which situations it covers.
 </Good>
 
-### Address "Spirit vs Letter" Arguments
+### Name the loophole, then explain why it isn't one
 
-Add foundational principle early:
+Closing a loophole is still worth doing — the "keep it as reference" move is
+real and worth naming, because a reader who hasn't thought it through will find
+it reasonable. What changed is the second half: name the workaround, then show
+why it fails, rather than forbidding it and stopping.
+
+A prohibition invites negotiation about whether this case is different. An
+explanation answers that question in advance.
+
+### Turn baseline rationalizations into reasoning, not a table
+
+Baseline testing gives you the excuses agents actually make (see Testing below).
+Those are valuable — they tell you where the rule looks skippable. Write each
+one up as a short argument that engages with why it's tempting and where it
+breaks:
 
 ```markdown
-**Violating the letter of the rules is violating the spirit of the rules.**
+**"I'll write the tests after."** Tests written after the code pass on the
+first run, and a test that has only ever passed hasn't shown it can fail.
+It may be asserting something that was already true.
 ```
 
-This cuts off entire class of "I'm following the spirit" rationalizations.
-
-### Build Rationalization Table
-
-Capture rationalizations from baseline testing (see Testing section below). Every excuse agents make goes in the table:
+Rather than:
 
 ```markdown
 | Excuse | Reality |
 |--------|---------|
-| "Too simple to test" | Simple code breaks. Test takes 30 seconds. |
 | "I'll test after" | Tests passing immediately prove nothing. |
-| "Tests after achieve same goals" | Tests-after = "what does this do?" Tests-first = "what should this do?" |
 ```
 
-### Create Red Flags List
+The table compresses out the reasoning, which is the part that transfers to the
+case you didn't list. It also reads as an accusation, and stacking eight of them
+sets a tone that suppresses judgment generally — including on decisions the
+skill has no opinion about.
 
-Make it easy for agents to self-check when rationalizing:
+### A short list of symptoms still earns its place
+
+Something the reader can pattern-match against is genuinely useful — it fires in
+the moment, which prose doesn't always do. Keep it short, make each entry an
+observable, and say what they share:
 
 ```markdown
-## Red Flags - STOP and Start Over
+## Signs you've stopped doing TDD
 
-- Code before test
-- "I already manually tested it"
-- "Tests after achieve the same purpose"
-- "It's about spirit not ritual"
-- "This is different because..."
+- The test passed the first time you ran it
+- You can't say why the test failed, only that it did
+- The code came first and the test is being fitted to it
 
-**All of these mean: Delete code. Start over with TDD.**
+The first two are quiet — nothing goes wrong at the time, and you end up
+with a suite that reports success regardless of whether the code works.
 ```
 
-### Update SDO for Violation Symptoms
+What that avoids is the version listing thirteen phrasings of the same thought
+and ending in **STOP. START OVER.** — long enough to skim past, forceful enough
+to over-fire on the cases it half-matches.
 
-Add to description: symptoms of when you're ABOUT to violate the rule:
+### Put violation symptoms in the description
+
+The description is the trigger, so it should name the moment the rule applies:
 
 ```yaml
 description: use when implementing any feature or bugfix, before writing implementation code
@@ -611,18 +649,20 @@ step2 [label="read file"];
 helper1, helper2, step3, pattern4
 **Why bad:** Labels should have semantic meaning
 
-## STOP: Before Moving to Next Skill
+## Finish One Before Starting the Next
 
-**After writing ANY skill, you MUST STOP and complete the deployment process.**
+Take each skill through the deployment checklist below before writing another
+one.
 
-**Do NOT:**
-- Create multiple skills in batch without testing each
-- Move to next skill before current one is verified
-- Skip testing because "batching is more efficient"
+Batching feels more efficient and isn't, for a reason specific to skills: they
+interact. Two untested skills deployed together can each work alone and conflict
+in a session — competing for the same trigger, or giving contradictory guidance
+on an overlapping case. When that surfaces, you have two suspects and no
+baseline for either, and the cheapest way out is usually to test both from
+scratch.
 
-**The deployment checklist below is MANDATORY for EACH skill.**
-
-Deploying untested skills = deploying untested code. It's a violation of quality standards.
+Testing them one at a time costs the same total effort and keeps each result
+attributable.
 
 ## Skill Creation Checklist (TDD Adapted)
 

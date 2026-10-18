@@ -24,41 +24,44 @@ Load plan, review critically, execute all tasks, report when complete.
 
 ### Step 2: Execute Tasks
 
-For each task:
-1. Mark as in_progress
-2. Follow each step exactly (plan has bite-sized steps)
-3. Run verifications as specified
-4. Mark as completed
+For each task: mark it in progress, work through its steps, run the verifications
+it specifies, mark it complete.
+
+Follow the plan's steps as written. Where the plan gives exact values, test cases,
+or signatures, those are decisions already made — reproduce them rather than
+improvising equivalents, because later tasks were written against them.
+
+Where you find something the plan got wrong — a step that can't work, an
+interface that doesn't exist, an approach the codebase forecloses — that's
+information the plan's author didn't have. Say so and stop; don't quietly
+substitute your own approach, and don't force the broken step through.
 
 ### Step 3: Complete Development
 
-After all tasks complete and verified:
-- Announce: "I'm using the finishing-a-development-branch skill to complete this work."
-- **REQUIRED SUB-SKILL:** Use superpowers:finishing-a-development-branch
-- Follow that skill to verify tests, present options, execute choice
+After all tasks are complete and verified, use
+superpowers:finishing-a-development-branch to verify tests, present the
+integration options, and carry out the choice.
 
-## When to Stop and Ask for Help
+## When to stop and ask
 
-**STOP executing immediately when:**
-- Hit a blocker (missing dependency, test fails, instruction unclear)
-- Plan has critical gaps preventing starting
-- You don't understand an instruction
-- Verification fails repeatedly
+Stop when you hit something the plan can't answer: a missing dependency, an
+instruction you can't interpret with confidence, a verification that keeps
+failing, or a gap that blocks starting at all.
 
-**Ask for clarification rather than guessing.**
+The reason to stop rather than improvise is specific to executing a plan. A
+guess here doesn't just risk being wrong — it silently changes the assumptions
+the *remaining* tasks were written against, and the mismatch surfaces several
+tasks later, where it's expensive to trace back.
 
-## When to Revisit Earlier Steps
+Go back to Step 1 when the plan itself changes, or when the approach turns out
+to need rethinking rather than patching.
 
-**Return to Review (Step 1) when:**
-- Partner updates the plan based on your feedback
-- Fundamental approach needs rethinking
+## Ground rules
 
-**Don't force through blockers** - stop and ask.
-
-## Remember
-- Review plan critically first
-- Follow plan steps exactly
-- Don't skip verifications
-- Reference skills when plan says to
-- Stop when blocked, don't guess
-- Never start implementation on main/master branch without explicit user consent
+- Review the plan critically before starting, not while executing
+- Reproduce the plan's exact values; flag what looks wrong instead of correcting
+  it silently
+- Run the verifications the plan specifies
+- Use the skills the plan references
+- Don't start implementation on main or master without your human partner's
+  explicit consent

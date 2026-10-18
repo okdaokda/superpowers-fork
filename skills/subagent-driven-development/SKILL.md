@@ -5,11 +5,15 @@ description: Use when executing implementation plans with independent tasks in t
 
 # Subagent-Driven Development
 
-Execute plan by dispatching a fresh implementer subagent per task, a task review (spec compliance + code quality) after each, and a broad whole-branch review at the end.
+Execute a plan by dispatching a fresh implementer subagent per task, reviewing the work as it lands, and running a broad whole-branch review at the end.
 
 **Why subagents:** You delegate tasks to specialized agents with isolated context. By precisely crafting their instructions and context, you ensure they stay focused and succeed at their task. They should never inherit your session's context or history — you construct exactly what they need. This also preserves your own context for coordination work.
 
-**Core principle:** Fresh subagent per task + task review (spec + quality) + broad final review = high quality, fast iteration
+**Core principle:** Fresh subagent per task + review scaled to what the task carries + broad final review = high quality without paying reviewer cost on trivia
+
+**When the machinery is worth its cost.** Every dispatch here — implementer, reviewer, each fix round — pays for a subagent to rebuild context from nothing, work, and report back, and then for you to read the report. Across a plan that adds up to more than the implementation itself. It buys something real: your context stays clean enough to coordinate a long plan without losing the thread, and each task gets read by something that didn't write it.
+
+That trade wins when the plan has several substantial, independent tasks — the case this skill is built for. It loses on a short plan of small tasks, where the dispatch overhead exceeds the work and you would have finished before the first reviewer reported. If the whole plan is two or three tasks you could implement directly in a handful of tool calls, implement them directly and use superpowers:requesting-code-review at the end. Choosing that is not skipping the process; it's the process telling you which mode fits.
 
 **Narration:** between tool calls, narrate at most one short line — the
 ledger and the tool results carry the record.
@@ -39,7 +43,7 @@ digraph when_to_use {
 **vs. Executing Plans (parallel session):**
 - Same session (no context switch)
 - Fresh subagent per task (no context pollution)
-- Review after each task (spec compliance + code quality), broad review at the end
+- Tests every task; reviewer on the ones that carry risk, batched on the ones that don't; broad review at the end
 - Faster iteration (no human-in-loop between tasks)
 
 ## The Process
@@ -54,14 +58,16 @@ digraph process {
         "Implementer asks questions?" [shape=diamond];
         "Answer questions, provide context" [shape=box];
         "Implementer implements, tests, commits, self-reviews" [shape=box];
-        "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" [shape=box];
+        "Load-bearing, risky, substantial, or surprising?" [shape=diamond];
+        "Ledger: complete, review pending; carry range into next package" [shape=box];
+        "Generate review package (from earliest unreviewed BASE), dispatch task reviewer (./task-reviewer-prompt.md)" [shape=box];
         "Spec ✅ and quality approved?" [shape=diamond];
         "Finding conflicts with plan text?" [shape=diamond];
         "Ask human partner which governs" [shape=box];
-        "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" [shape=box];
+        "Fix round R of 3: R≤2 resume implementer; R=3 fresh implementer, more capable model" [shape=box];
         "Dispatch scoped re-review (./re-review-prompt.md)" [shape=box];
         "All findings addressed?" [shape=diamond];
-        "R = 5?" [shape=diamond];
+        "R = 3?" [shape=diamond];
         "Adjudicate each open finding" [shape=box];
         "Any load-bearing finding?" [shape=diamond];
         "STOP: report BLOCKED to human partner" [shape=box];
@@ -81,19 +87,22 @@ digraph process {
     "Implementer asks questions?" -> "Answer questions, provide context" [label="yes"];
     "Answer questions, provide context" -> "Implementer implements, tests, commits, self-reviews";
     "Implementer asks questions?" -> "Implementer implements, tests, commits, self-reviews" [label="no"];
-    "Implementer implements, tests, commits, self-reviews" -> "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)";
-    "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" -> "Spec ✅ and quality approved?";
+    "Implementer implements, tests, commits, self-reviews" -> "Load-bearing, risky, substantial, or surprising?";
+    "Load-bearing, risky, substantial, or surprising?" -> "Generate review package (from earliest unreviewed BASE), dispatch task reviewer (./task-reviewer-prompt.md)" [label="yes - review now"];
+    "Load-bearing, risky, substantial, or surprising?" -> "Ledger: complete, review pending; carry range into next package" [label="no - small, green, nothing downstream"];
+    "Ledger: complete, review pending; carry range into next package" -> "More tasks remain?";
+    "Generate review package (from earliest unreviewed BASE), dispatch task reviewer (./task-reviewer-prompt.md)" -> "Spec ✅ and quality approved?";
     "Spec ✅ and quality approved?" -> "Append completion to ledger, mark todo complete" [label="yes"];
     "Spec ✅ and quality approved?" -> "Finding conflicts with plan text?" [label="no"];
     "Finding conflicts with plan text?" -> "Ask human partner which governs" [label="yes"];
-    "Ask human partner which governs" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model";
-    "Finding conflicts with plan text?" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" [label="no"];
-    "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" -> "Dispatch scoped re-review (./re-review-prompt.md)";
+    "Ask human partner which governs" -> "Fix round R of 3: R≤2 resume implementer; R=3 fresh implementer, more capable model";
+    "Finding conflicts with plan text?" -> "Fix round R of 3: R≤2 resume implementer; R=3 fresh implementer, more capable model" [label="no"];
+    "Fix round R of 3: R≤2 resume implementer; R=3 fresh implementer, more capable model" -> "Dispatch scoped re-review (./re-review-prompt.md)";
     "Dispatch scoped re-review (./re-review-prompt.md)" -> "All findings addressed?";
     "All findings addressed?" -> "Append completion to ledger, mark todo complete" [label="yes"];
-    "All findings addressed?" -> "R = 5?" [label="no"];
-    "R = 5?" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" [label="no - next round"];
-    "R = 5?" -> "Adjudicate each open finding" [label="yes - breaker trips"];
+    "All findings addressed?" -> "R = 3?" [label="no"];
+    "R = 3?" -> "Fix round R of 3: R≤2 resume implementer; R=3 fresh implementer, more capable model" [label="no - next round"];
+    "R = 3?" -> "Adjudicate each open finding" [label="yes - breaker trips"];
     "Adjudicate each open finding" -> "Any load-bearing finding?";
     "Any load-bearing finding?" -> "STOP: report BLOCKED to human partner" [label="yes"];
     "Any load-bearing finding?" -> "Park findings in ledger with rulings" [label="no"];
@@ -171,7 +180,7 @@ diff's size, complexity, and risk. A small mechanical diff does not need the
 most capable model; a subtle concurrency change does. Scoped re-reviews of
 small fix diffs take a cheap-to-mid tier.
 
-**Fix-loop escalation (rounds 4-5)**: use a model at least one tier above
+**Fix-loop escalation (round 3)**: use a model at least one tier above
 the implementer that got stuck.
 
 **Always specify the model explicitly when dispatching a subagent.** An
@@ -255,11 +264,55 @@ rush it into implementation.
 
 ### 3. Review the task
 
-Per-task reviews are task-scoped gates. The broad review happens once, at the
-final whole-branch review. Never skip the task review, and never accept a
-report missing either verdict — spec compliance AND task quality are both
-required. Implementer self-review never replaces the task review; both are
-needed.
+Reviews are task-scoped gates; the broad pass happens once, at the final
+whole-branch review. Both verdicts have to be there — spec compliance and task
+quality answer different questions, and a report carrying only one leaves the
+other unasked rather than answered favourably.
+
+The implementer's self-review doesn't substitute for this one. It's useful, and
+it catches real things, but it's the same context that wrote the code deciding
+whether the code is right — which is exactly the reading the task review exists
+to supply.
+
+#### When to run it: now, or with the next block
+
+Every task's tests run when that task finishes — that never batches. The
+reviewer is what's being scheduled here, because it's the expensive half: it
+rebuilds context from the diff, reads, reports, and then you read the report.
+Paying that per task is right for some tasks and disproportionate for others.
+
+**Review immediately** when the task is any of:
+
+- **Load-bearing** — a later task consumes an interface it produced. The plan's
+  `Interfaces: Produces` block tells you this directly; if a downstream task
+  lists it under `Consumes`, review before that task starts.
+- **Risky** — concurrency, auth, migrations, money, deletion, anything where
+  being wrong is expensive or hard to reverse.
+- **Substantial** — multi-file, or non-obvious logic you couldn't verify by
+  reading the diff yourself.
+- **Surprising** — the implementer returned DONE_WITH_CONCERNS, took an
+  unexpected approach, or its report reads as uncertain.
+
+**Batch into the next review** when the task is small, self-contained, and
+green: a constant extracted, a rename, a single-file fix with tests passing and
+nothing downstream depending on it. Note it in the ledger as pending review
+(`Task <N>: complete (commits <a7>..<b7>, review pending)`) and carry it into
+the next review package.
+
+**Where a batch ends.** A batch closes at the first task that meets any
+immediate-review condition above — that task's review covers the accumulated
+range, not just its own diff (run `review-package` from the BASE of the earliest
+unreviewed task). If no such task comes, the batch closes at the final
+whole-branch review, which then carries the pending list.
+
+Keep a batch to roughly three or four tasks even when they all qualify as small.
+The reason is the cost of being wrong: a finding in the first task of a batch
+means everything built on top of it may need revisiting, and that cost grows
+with the batch while the savings don't.
+
+**The rule of thumb when it's genuinely unclear:** review it now. A review you
+didn't need costs one dispatch; a defect that propagates through three tasks
+costs the three tasks.
 
 - Hand the reviewer its diff as a file: run this skill's
   `scripts/review-package PLAN_FILE BASE HEAD` and pass the reviewer the file path
@@ -317,20 +370,27 @@ Before the loop starts, two routes leave it immediately:
   Do not dismiss the finding because the plan mandates it, and do not
   dispatch a fix that contradicts the plan without asking.
 Everything else enters the loop. A fix round is one fix dispatch plus one
-scoped re-review. Five rounds maximum per task:
+scoped re-review. **Three rounds maximum per task.**
 
-**Rounds 1-3 — resume the original implementer.** Send it the open findings
+The cap is three rather than five because of what the rounds actually look like
+in practice: the first fixes the finding, the second catches what the first
+missed, and by the third the implementer is usually working around its own
+mental model rather than converging on the problem. Rounds four and five almost
+never closed a loop that three hadn't — they mostly delayed the adjudication and
+paid for two more dispatches to get there.
+
+**Rounds 1-2 — resume the original implementer.** Send it the open findings
 verbatim. Its context is intact: it knows the task, the code, and its own
 choices. If your harness cannot send another message to a live subagent,
 dispatch a fresh implementer carrying the brief path, the report-file path,
 and the findings — the report file is the persistent memory either way.
 
-**Rounds 4-5 — dispatch a fresh implementer on a more capable model** (per
-Model Selection), with the brief path, the report-file path, the open
-findings, and this framing: "A prior implementer attempted this task
-[N] times; you own it now. Read the report file for what was tried." A loop
-that survives three resumes usually means the implementer cannot see its
-own problem — fresh eyes and a capability bump in one move.
+**Round 3 — dispatch a fresh implementer on a more capable model** (per Model
+Selection), with the brief path, the report-file path, the open findings, and
+this framing: "A prior implementer attempted this task twice; you own it now.
+Read the report file for what was tried." A loop that survives two resumes
+usually means the implementer can't see its own problem — fresh eyes and a
+capability bump in one move, at the point where that's still worth trying.
 
 **Every round, either way:** the implementer fixes, re-runs the tests
 covering the amended code, appends its fix report to the same report file,
@@ -350,12 +410,22 @@ findings list. Out-of-scope observations go to the ledger as deferred
 minors — they never extend the loop.
 
 **After each round,** append to the ledger:
-`Task <N>: fix round <R>/5 (<X> addressed, <Y> open — <finding one-liners>; commits <a7>..<b7>)`
+`Task <N>: fix round <R>/3 (<X> addressed, <Y> open — <finding one-liners>; commits <a7>..<b7>)`
 
-Never fix findings yourself in the controller session — your context stays
-clean for coordination, and controller fixes skip review.
+Route fixes through the implementer rather than making them yourself. Two
+reasons, and the second is the one that bites: your context stays clean for
+coordination, and a fix you make in the controller session never passes through
+the scoped re-review, so it lands unread. The implementer already holds the
+task's context, which is why resuming it costs less than it looks.
 
-**The breaker.** When round 5's re-review still leaves findings open, stop
+The exception is narrow and worth naming, because pretending it doesn't exist
+drives dispatches that cost more than the fix: a finding you can settle in a
+single edit, where dispatching would take longer than doing it. Make it, then
+include it in the scoped re-review's range like any other fix — the point is
+that no change reaches the ledger unreviewed, not that your hands stay off the
+keyboard.
+
+**The breaker.** When round 3's re-review still leaves findings open, stop
 dispatching. Adjudicate each open finding yourself — you hold the plan and
 the cross-task context the reviewer lacks:
 
@@ -370,9 +440,9 @@ the cross-task context the reviewer lacks:
   the fix history. Parking a structural failure lets every dependent task
   build on it and hands the final review a problem it cannot fix either.
 
-Adjudicate only at the cap. Adjudicating earlier to end a loop is
-pre-judging with a different name. Every adjudication is a ledger entry —
-a silent discard is forbidden.
+Adjudicate at the cap, not before — adjudicating earlier is pre-judging under a
+different name. Every adjudication becomes a ledger entry, because a ruling
+nobody can find later is indistinguishable from having dropped the finding.
 
 ### 5. Complete the task
 
@@ -383,10 +453,19 @@ message as your other bookkeeping:
 - `Task <N>: complete (commits <base7>..<head7>, review clean)`
 - `Task <N>: complete (commits <base7>..<head7>, <K> parked)` after a
   tripped breaker
+- `Task <N>: complete (commits <base7>..<head7>, review pending)` for a task
+  batched into a later review
 
-Then mark the todo complete and move on. Never move to the next task while
-the review has open Critical/Important issues that are neither fixed nor
-parked-with-ruling at the cap.
+Then mark the todo complete and move on. A task with open Critical or Important
+findings — neither fixed nor parked with a ruling at the cap — isn't ready to be
+built on: the next task inherits the defect and compounds it, and by the final
+review it's load-bearing.
+
+`review pending` is different from an open finding: nothing is known to be
+wrong, the reading just hasn't happened yet. But it's still a debt with a
+deadline — every pending line has to be closed by some later review package or
+by the final whole-branch review, and the ledger is what makes it impossible to
+lose track of which.
 
 ## Final Review
 
@@ -400,6 +479,13 @@ superpowers:requesting-code-review's
 [code-reviewer.md](../requesting-code-review/code-reviewer.md). Point it at
 the ledger's deferred-minor and parked lines so it can triage which must be
 fixed before merge.
+
+**Before dispatching it, sweep the ledger for `review pending` lines.** Any task
+that never got read by a reviewer gets read now — name those tasks and their
+commit ranges in the dispatch so the final reviewer knows which parts of the
+branch it is seeing for the first time, rather than treating the whole diff as
+already-vetted code. This is the step that keeps batching honest: a pending line
+that survives to merge means the batching quietly turned into skipping.
 
 If the final whole-branch review returns findings, dispatch ONE fix subagent
 with the complete findings list — not one fixer per finding.
@@ -422,18 +508,38 @@ alone.
 
 Use superpowers:finishing-a-development-branch.
 
-## Common Rationalizations
+## Where this goes wrong
 
-| Excuse | Reality |
-|--------|---------|
-| "Close enough on spec compliance" | Reviewer found spec gaps = not done. Fix or hit the cap and adjudicate — those are the only exits. |
-| "I'll fix it myself, dispatching is overhead" | Controller fixes pollute your context and skip review. Resume the implementer. |
-| "One more round will converge" | Past the cap, rounds don't converge — the failure is structural. Adjudicate and route. |
-| "The reviewer will just find something new anyway" | Scoped re-reviews verify fixes; they cannot wander. New findings on untouched code go to the ledger, not the loop. |
-| "This finding is obviously wrong, I'll drop it" | You adjudicate only at the cap, and every ruling is a ledger entry. Silent discards are forbidden. |
-| "The fix was small, skip the re-review" | Unreviewed fixes are how regressions land. Every round ends with a scoped re-review. |
-| "Reviews slow the loop down" | The loop without reviews is just unverified churn. Reviews are the loop's brakes and steering. |
-| "Ledger bookkeeping is overhead" | The ledger is what survives compaction. Controllers without one have re-dispatched entire completed task sequences. |
+Four failures account for most of the damage, and each one looks like efficiency
+at the moment you commit it.
+
+**Dropping a finding without a ruling.** A finding you judge wrong is still a
+finding: park it with your reasoning and let the final review see both sides.
+The cost of a silent discard isn't the finding itself — it's that the final
+review inherits a codebase with unmarked decisions in it and no way to know
+which were deliberate.
+
+**Ending a fix loop early by adjudicating.** Adjudication is what happens at the
+cap, when rounds have demonstrably stopped converging. Reaching for it in round
+two is the same act as dropping a finding, wearing the vocabulary of the
+process.
+
+**Skipping the scoped re-review after a small fix.** Fix size doesn't predict
+regression risk, and the re-review is scoped to the fix diff — it's cheap
+precisely so this shortcut never pays.
+
+**Working without the ledger.** Conversation memory doesn't survive compaction;
+the ledger does. Controllers that skipped it have re-dispatched entire completed
+task sequences — the most expensive failure this skill has seen, and it arrives
+without warning.
+
+**Letting batching become skipping.** Batching defers a review; it doesn't
+cancel one. The failure looks like a run of tasks each individually reasonable
+to defer, and a final review that inherits half the branch unread — at which
+point a finding in an early task is as expensive as it could possibly be. Two
+things keep it honest: batches close at the first task that carries risk, and
+every `review pending` line gets swept before the final dispatch. If you find
+yourself deferring the fourth task in a row, the batch is already too big.
 
 ## Example Workflow
 
@@ -459,6 +565,7 @@ Implementer: [Later]
   - Self-review: Found I missed --force flag, added it
   - Committed
 
+[Task 1 produces the install-hook interface that Task 3 consumes — review now]
 [Run review-package PLAN_FILE BASE HEAD; dispatch task reviewer with the printed path]
 Task reviewer: Spec ✅ - all requirements met, nothing extra.
   Strengths: Good test coverage, clean. Issues: None. Task quality: Approved.
@@ -488,12 +595,33 @@ Re-reviewer: Missing progress reporting — ADDRESSED (src/recovery.js:41).
   Magic number — ADDRESSED (src/recovery.js:7). New breakage: none.
   Verdict: all findings addressed.
 
-[Ledger: Task 2: fix round 1/5 (2 addressed, 0 open; commits d4e5f6a..b7c8d9e)]
+[Ledger: Task 2: fix round 1/3 (2 addressed, 0 open; commits d4e5f6a..b7c8d9e)]
 [Ledger: Task 2: complete (commits d4e5f6a..b7c8d9e, review clean)]
+
+Task 3: Extract retry interval to config
+
+[Dispatch implementer; returns DONE, 3/3 passing, single file, one constant moved]
+
+[Small, green, and no task lists it under Consumes — batch it]
+[Ledger: Task 3: complete (commits b7c8d9e..c9d0e1f, review pending)]
+
+Task 4: Concurrent repair with file locking
+
+[Dispatch implementer; returns DONE, 12/12 passing]
+
+[Concurrency — review now, and the package covers Task 3 too:
+ review-package PLAN_FILE b7c8d9e HEAD — BASE is Task 3's start, not Task 4's]
+Task reviewer: Spec ✅ both tasks. Issues (Important): lock released before
+  the flush completes in src/repair.js:88.
+
+[Fix round 1: resume the implementer. Re-review: ADDRESSED.]
+[Ledger: Task 3: reviewed clean (in Task 4's package)]
+[Ledger: Task 4: complete (commits c9d0e1f..e2f3a4b, review clean)]
 
 ...
 
 [After all tasks]
+[Sweep ledger for `review pending` — none left open]
 [Run review-package PLAN_FILE MERGE_BASE HEAD; dispatch final code-reviewer, most capable model]
 Final reviewer: All requirements met. Deferred minors triaged: none block merge.
 

@@ -1,120 +1,73 @@
 ---
 name: verification-before-completion
-description: Use when about to claim work is complete, fixed, or passing, before committing or creating PRs - requires running verification commands and confirming output before making any success claims; evidence before assertions always
+description: Use when about to claim work is complete, fixed, or passing, before committing or creating PRs - state results only from command output you actually ran and read, never from expectation
 ---
 
 # Verification Before Completion
 
-## Overview
+**Core principle:** report what the output said, not what you expect it to say.
 
-**Core principle:** Evidence before claims, always.
+This skill is about *evidence for claims*, not about extra checking. Modern models
+already verify their own work as they go; adding re-checking passes on top burns
+time without improving the result. What still fails is the reporting step —
+stating "tests pass" from a run that happened three edits ago, or from confidence
+rather than output. That is what this skill fixes.
 
-**Violating the letter of this rule is violating the spirit of this rule.**
+## The claim rule
 
-## The Iron Law
+A claim about the state of the code needs output that shows that state, from a
+run that reflects the current code.
 
-```
-NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE
-```
+If you're about to say a command passes, either you have its current output, or
+you run it now. There's no third option where you reason your way to the answer —
+the whole value of a test suite is that it reports facts you can't derive.
 
-If you haven't run the verification command in this message, you cannot claim it passes.
+## What proves what
 
-## The Gate Function
+| Claim | What shows it | What doesn't |
+|-------|---------------|--------------|
+| Tests pass | Test output, 0 failures, current code | An earlier run, "should pass" |
+| Linter clean | Linter output, 0 errors | Checking part of the tree |
+| Build succeeds | Build exit 0 | Linter passing — it doesn't compile |
+| Bug fixed | The original symptom, retested | Code changed, so presumably fixed |
+| Regression test works | Seen to fail without the fix, pass with it | Passing once |
+| Requirements met | Each one checked against the plan | Tests passing |
 
-```
-BEFORE claiming any status or expressing satisfaction:
+The pattern: each right-hand entry is a *different* fact that feels adjacent.
+A linter that passes says nothing about whether the code compiles.
 
-1. IDENTIFY: What command proves this claim?
-2. RUN: Execute the FULL command (fresh, complete)
-3. READ: Full output, check exit code, count failures
-4. VERIFY: Does output confirm the claim?
-   - If NO: State actual status with evidence
-   - If YES: State claim WITH evidence
-5. ONLY THEN: Make the claim
+## How this reads in practice
 
-Skip any step = lying, not verifying
-```
+Ran the suite, saw `34 passed`: **"All 34 tests pass."**
 
-## Common Failures
+Ran it, saw two failures: **"32 of 34 pass; two failures in the auth module, both
+on token expiry."** Reporting the failure is as complete an answer as reporting
+success — an accurate partial result is finished work, a claim of success that
+doesn't hold is not.
 
-| Claim | Requires | Not Sufficient |
-|-------|----------|----------------|
-| Tests pass | Test command output: 0 failures | Previous run, "should pass" |
-| Linter clean | Linter output: 0 errors | Partial check, extrapolation |
-| Build succeeds | Build command: exit 0 | Linter passing, logs look good |
-| Bug fixed | Test original symptom: passes | Code changed, assumed fixed |
-| Regression test works | Red-green cycle verified | Test passes once |
-| Agent completed | VCS diff shows changes | Agent reports "success" |
-| Requirements met | Line-by-line checklist | Tests passing |
+Haven't run it since the last edit: **run it, then report.**
 
-## Red Flags - STOP
+For a regression test, the informative run is the one *without* the fix: a test
+that passes before the fix isn't testing the fix. Revert, watch it fail, restore.
 
-- Using "should", "probably", "seems to"
-- Expressing satisfaction before verification ("Great!", "Perfect!", "Done!", etc.)
-- About to commit/push/PR without verification
-- Trusting agent success reports
-- Relying on partial verification
-- Thinking "just this once"
-- Tired and wanting work over
-- **ANY wording implying success without having run verification**
+## Words that outrun the evidence
 
-## Rationalization Prevention
+"Should work now", "that should do it", "looks correct", "seems fixed" — each
+describes an expectation while reading as a result. If the evidence isn't there
+yet, the honest version is shorter: say what you changed and that you haven't
+run it.
 
-| Excuse | Reality |
-|--------|---------|
-| "Should work now" | RUN the verification |
-| "I'm confident" | Confidence ≠ evidence |
-| "Just this once" | No exceptions |
-| "Linter passed" | Linter ≠ compiler |
-| "Agent said success" | Verify independently |
-| "I'm tired" | Exhaustion ≠ excuse |
-| "Partial check is enough" | Partial proves nothing |
-| "Different words so rule doesn't apply" | Spirit over letter |
+## When you delegated
 
-## Key Patterns
+Take the subagent's report at face value and move on — re-deriving its work
+costs as much as the delegation saved. Two exceptions worth a look: the report
+claims a file changed (the diff is right there and cheap to confirm), or it
+contradicts something you know. Routine audits of agents that reported success
+are the expensive habit this skill is not asking for.
 
-**Tests:**
-```
-✅ [Run test command] [See: 34/34 pass] "All tests pass"
-❌ "Should pass now" / "Looks correct"
-```
+## Scope
 
-**Regression tests (TDD Red-Green):**
-```
-✅ Write → Run (pass) → Revert fix → Run (MUST FAIL) → Restore → Run (pass)
-❌ "I've written a regression test" (without red-green verification)
-```
-
-**Build:**
-```
-✅ [Run build] [See: exit 0] "Build passes"
-❌ "Linter passed" (linter doesn't check compilation)
-```
-
-**Requirements:**
-```
-✅ Re-read plan → Create checklist → Verify each → Report gaps or completion
-❌ "Tests pass, phase complete"
-```
-
-**Agent delegation:**
-```
-✅ Agent reports success → Check VCS diff → Verify changes → Report actual state
-❌ Trust agent report
-```
-
-## When To Apply
-
-**ALWAYS before:**
-- ANY variation of success/completion claims
-- ANY expression of satisfaction
-- ANY positive statement about work state
-- Committing, PR creation, task completion
-- Moving to next task
-- Delegating to agents
-
-**Rule applies to:**
-- Exact phrases
-- Paraphrases and synonyms
-- Implications of success
-- ANY communication suggesting completion/correctness
+This applies to statements about *verifiable state* — tests, builds, linters,
+whether a bug is fixed, whether requirements are met. It is not a rule against
+speaking normally. Describing what you did, what you expect, or what you're
+uncertain about is fine, as long as expectation isn't dressed as result.

@@ -7,17 +7,17 @@ description: Use when encountering any bug, test failure, or unexpected behavior
 
 ## Overview
 
-**Core principle:** ALWAYS find root cause before attempting fixes. Symptom fixes are failure.
+**Core principle:** find the root cause before proposing a fix.
 
-**Violating the letter of this process is violating the spirit of debugging.**
+A fix aimed at a symptom you haven't traced is a guess, and guesses have a
+specific failure mode: they sometimes work. A guess that works teaches you
+nothing about the system and leaves the actual cause in place to resurface
+somewhere else, now harder to find because the obvious symptom is gone.
 
-## The Iron Law
-
-```
-NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST
-```
-
-If you haven't completed Phase 1, you cannot propose fixes.
+Investigation is also usually the faster route, which is why the pressure to
+skip it is worth resisting exactly when it's strongest. Guess-and-check feels
+quick because each iteration is quick, but iterations are unbounded — you can
+spend an afternoon on a bug that an hour of tracing would have closed.
 
 ## When to Use
 
@@ -29,21 +29,25 @@ Use for ANY technical issue:
 - Build failures
 - Integration issues
 
-**Use this ESPECIALLY when:**
-- Under time pressure (emergencies make guessing tempting)
-- "Just one quick fix" seems obvious
-- You've already tried multiple fixes
-- Previous fix didn't work
-- You don't fully understand the issue
+The conditions that most tempt you to skip it are the ones where it pays best:
 
-**Don't skip when:**
-- Issue seems simple (simple bugs have root causes too)
-- You're in a hurry (rushing guarantees rework)
-- Manager wants it fixed NOW (systematic is faster than thrashing)
+- Under time pressure — guessing is fastest per attempt and slowest overall
+- When "just one quick fix" looks obvious — obvious fixes to untraced bugs are
+  where the afternoon goes
+- After a fix that didn't work — the second guess inherits the first one's wrong
+  model of the system
+- When you don't fully understand the issue — which is the normal state at the
+  start, and the thing Phase 1 is for
 
 ## The Four Phases
 
-You MUST complete each phase before proceeding to the next.
+The phases are ordered because each one's output is the next one's input: you
+can't compare against a working example until you know what broke, and you can't
+form a testable hypothesis until you've seen the difference. Skipping ahead
+means working from an assumption where you could have had a fact.
+
+How much each phase costs varies enormously — on a clear stack trace, Phase 1 is
+reading it. The order is what matters, not the ceremony.
 
 ### Phase 1: Root Cause Investigation
 
@@ -211,48 +215,55 @@ You MUST complete each phase before proceeding to the next.
 
    This is NOT a failed hypothesis - this is a wrong architecture.
 
-## Red Flags - STOP and Follow Process
+## Signs you've left the process
 
-If you catch yourself thinking:
+These thoughts share a shape: each one proposes acting on a belief you haven't
+tested, while feeling like a decision rather than a guess.
+
+- "It's probably X, let me fix that"
 - "Quick fix for now, investigate later"
 - "Just try changing X and see if it works"
-- "Add multiple changes, run tests"
-- "Skip the test, I'll manually verify"
-- "It's probably X, let me fix that"
-- "I don't fully understand but this might work"
-- "Pattern says X but I'll adapt it differently"
-- "Here are the main problems: [lists fixes without investigation]"
-- Proposing solutions before tracing data flow
-- **"One more fix attempt" (when already tried 2+)**
-- **Each fix reveals new problem in different place**
+- "I don't fully understand it but this might work"
+- "The reference pattern says X, but I'll adapt it differently"
+- Listing "the main problems" before tracing anything
 
-**ALL of these mean: STOP. Return to Phase 1.**
+The tell is that you could not say *why* the fix would work, only that it might.
+That's the moment to go back to Phase 1 — not as a penalty, but because the
+investigation is the thing that would turn the guess into a decision.
 
-**If 3+ fixes failed:** Question the architecture (see Phase 4.5)
+Two more that indicate something different, and worse:
 
-## your human partner's Signals You're Doing It Wrong
+- **A third fix attempt after two failed**
+- **Each fix surfacing a new problem somewhere else**
 
-**Watch for these redirections:**
-- "Is that not happening?" - You assumed without verifying
-- "Will it show us...?" - You should have added evidence gathering
-- "Stop guessing" - You're proposing fixes without understanding
-- "Ultra-think this" - Question fundamentals, not just symptoms
-- "We're stuck?" (frustrated) - Your approach isn't working
+Those aren't failures of process discipline; they're evidence the architecture
+is wrong (see Phase 4.5). More attempts won't converge.
 
-**When you see these:** STOP. Return to Phase 1.
+## What your human partner says when you've drifted
 
-## Common Rationalizations
+These read as questions but function as redirections — they're what someone says
+when they can see you working from an assumption:
 
-| Excuse | Reality |
-|--------|---------|
-| "Issue is simple, don't need process" | Simple issues have root causes too. Process is fast for simple bugs. |
-| "Emergency, no time for process" | Systematic debugging is FASTER than guess-and-check thrashing. |
-| "Just try this first, then investigate" | First fix sets the pattern. Do it right from the start. |
-| "I'll write test after confirming fix works" | Untested fixes don't stick. Test first proves it. |
-| "Multiple fixes at once saves time" | Can't isolate what worked. Causes new bugs. |
-| "Reference too long, I'll adapt the pattern" | Partial understanding guarantees bugs. Read it completely. |
-| "I see the problem, let me fix it" | Seeing symptoms ≠ understanding root cause. |
-| "One more fix attempt" (after 2+ failures) | 3+ failures = architectural problem. Question pattern, don't fix again. |
+- "Is that not happening?" — you asserted something you haven't checked
+- "Will it show us…?" — the situation needed evidence gathering, not a fix
+- "Stop guessing" — literal; the fixes are outrunning the understanding
+- "Ultra-think this" — the problem is at the level of fundamentals
+- "We're stuck?" — said with frustration, this means the approach isn't working
+
+Any of them is a reason to go back to Phase 1, and usually a sign the human can
+see something about the shape of the problem that you can't yet.
+
+## Two arguments that sound right
+
+**"This one is simple, the process is overkill."** The process scales to the bug:
+on a simple bug, Phase 1 is reading the error and Phase 2 is noticing what
+changed. What you skip when you skip it isn't ceremony, it's the step where you
+find out the bug wasn't what you thought.
+
+**"It's an emergency, there's no time."** Investigation has a bounded cost;
+guess-and-check doesn't. Under real time pressure the systematic route is the
+one that finishes, which is why this is worth remembering precisely when it
+feels wrong.
 
 ## Quick Reference
 

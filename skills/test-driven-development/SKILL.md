@@ -9,40 +9,36 @@ description: Use when implementing any feature or bugfix, before writing impleme
 
 Write the test first. Watch it fail. Write minimal code to pass.
 
-**Core principle:** If you didn't watch the test fail, you don't know if it tests the right thing.
+**Core principle:** if you didn't watch the test fail, you don't know it tests
+anything.
 
-**Violating the letter of the rules is violating the spirit of the rules.**
+That's the whole argument, and it's narrower than it sounds. A test that has
+never failed has never demonstrated it can detect the bug it's named after. It
+might be asserting something that was already true. It might be asserting on a
+mock. You cannot tell by reading it — the failing run is the only evidence, and
+it's available exactly once, before the code exists.
 
 ## When to Use
 
-**Always:**
-- New features
-- Bug fixes
-- Refactoring
-- Behavior changes
+New features, bug fixes, refactoring, behavior changes.
 
-**Exceptions (ask your human partner):**
-- Throwaway prototypes
-- Generated code
-- Configuration files
+Throwaway prototypes, generated code, and configuration are the usual
+exceptions — worth a word with your human partner rather than a silent call.
 
-Thinking "skip TDD just this once"? Stop. That's rationalization.
+## Test first, or start over
 
-## The Iron Law
+Code written before its test doesn't get retrofitted with one. Delete it and
+implement fresh from the test.
 
-```
-NO PRODUCTION CODE WITHOUT A FAILING TEST FIRST
-```
+This is the rule people most want an exception to, so here's why it holds:
+keeping the code as "reference" while you write the test means the test is
+written to match what the code does. That's the failure mode TDD exists to
+prevent, and it survives every good intention about staying objective. You'd be
+writing a description of the implementation and calling it a specification.
 
-Write code before the test? Delete it. Start over.
-
-**No exceptions:**
-- Don't keep it as "reference"
-- Don't "adapt" it while writing tests
-- Don't look at it
-- Delete means delete
-
-Implement fresh from tests. Period.
+Deleting an hour's work feels expensive, but the hour is spent either way — the
+choice is between rewriting it with tests you trust and keeping it with tests
+that only describe it.
 
 ## Red-Green-Refactor
 
@@ -112,7 +108,9 @@ Vague name, tests mock not code
 
 ### Verify RED - Watch It Fail
 
-**MANDATORY. Never skip.**
+This is the step that makes the rest of it TDD. Everything else is writing tests
+in a particular order; this is where the test proves it can detect the absence
+of the feature.
 
 ```bash
 npm test path/to/test.test.ts
@@ -167,8 +165,6 @@ Don't add features, refactor other code, or "improve" beyond the test.
 
 ### Verify GREEN - Watch It Pass
 
-**MANDATORY.**
-
 ```bash
 npm test path/to/test.test.ts
 ```
@@ -209,39 +205,42 @@ When writing or changing any test, read [writing-good-tests.md](writing-good-tes
 - Keep test-only code in test utilities, out of production classes
 - Understand a dependency's side effects before mocking it
 
-## Common Rationalizations
+## The arguments against, and what's wrong with them
 
-| Excuse | Reality |
-|--------|---------|
-| "Too simple to test" | Simple code breaks. Test takes 30 seconds. |
-| "I'll test after" | Tests written after pass immediately — which proves nothing. They may test the wrong thing, test the implementation instead of the behavior, or miss the edge case you forgot. You never watched it fail, so you never proved it can catch the bug. Test-first forces that failure. |
-| "Tests after achieve same goals (spirit not ritual)" | Tests-after answer "what does this do?"; tests-first answer "what should this do?" Tests written after are biased by the code you already wrote — you verify the cases you remembered, not the ones you'd have discovered. Coverage without proof the tests work. |
-| "Already manually tested" | Manual testing is ad-hoc: no record of what you covered, no way to re-run it when the code changes, easy to forget cases under pressure. "Worked when I tried it" ≠ comprehensive. Automated tests run the same way every time. |
-| "Deleting X hours is wasteful" | Sunk cost fallacy — that time is already spent either way. The real choice: rewrite with TDD (high confidence) vs. keep it and bolt tests on after (low confidence, likely bugs). Keeping code you can't trust is the waste. |
-| "Keep as reference, write tests first" | You'll adapt it. That's testing after. Delete means delete. |
-| "Need to explore first" | Fine. Throw away exploration, start with TDD. |
-| "Test hard = design unclear" | Listen to test. Hard to test = hard to use. |
-| "TDD will slow me down" | TDD IS the pragmatic path: catches bugs before commit, prevents regressions, lets you refactor without fear. "Pragmatic" shortcuts mean debugging in production — slower, not faster. |
-| "Manual test faster" | Manual doesn't prove edge cases. You'll re-test every change. |
-| "Existing code has no tests" | You're improving it. Add tests for existing code. |
+**"I'll write the tests after."** Tests written after the code pass on the first
+run, and a test that has only ever passed hasn't shown it can fail. It may be
+testing the implementation rather than the behavior, or asserting something that
+was true before you started. Writing it first is what forces the one run that
+distinguishes those cases.
 
-## Red Flags - STOP and Start Over
+**"Tests after achieve the same thing — it's the spirit, not the ritual."**
+They answer a different question. Tests written after ask *what does this do*;
+tests written first ask *what should this do*. The second question surfaces
+cases you hadn't thought of, which is most of the value; the first can only
+confirm the cases you already handled.
 
-- Code before test
-- Test after implementation
-- Test passes immediately
-- Can't explain why test failed
-- Tests added "later"
-- Rationalizing "just this once"
-- "I already manually tested it"
-- "Tests after achieve the same purpose"
-- "It's about spirit not ritual"
-- "Keep as reference" or "adapt existing code"
-- "Already spent X hours, deleting is wasteful"
-- "TDD is dogmatic, I'm being pragmatic"
-- "This is different because..."
+**"I already tested it manually."** Manual testing leaves no record of what was
+covered and can't be re-run when the code changes. "It worked when I tried it"
+is a claim about one moment.
 
-**All of these mean: Delete code. Start over with TDD.**
+**"TDD will slow me down."** It moves the debugging earlier, where bugs are
+cheap and localized. The time it appears to save is borrowed from a later
+session where you'll be diagnosing the same bug without a reproduction.
+
+**"This test is hard to write."** Usually true information about the design
+rather than the test — code that's hard to test is generally hard to use. Worth
+pausing on rather than pushing through.
+
+## Signs you've stopped doing TDD
+
+- The test passed the first time you ran it
+- You can't say why the test failed, only that it did
+- The code came first and the test is being fitted to it
+- The original code is still around "for reference" while you write tests
+
+The first two are quiet, which is what makes them worth watching for: nothing
+goes wrong at the time, and you end up with a suite that reports success
+regardless of whether the code works.
 
 ## Example: Bug Fix
 
@@ -280,20 +279,15 @@ PASS
 **REFACTOR**
 Extract validation for multiple fields if needed.
 
-## Verification Checklist
+## What "done" looks like
 
-Before marking work complete:
+Every new behavior has a test that was seen to fail for the right reason and now
+passes, the suite is green, and the output is clean — no stray warnings or
+errors alongside the passes.
 
-- [ ] Every new function/method has a test
-- [ ] Watched each test fail before implementing
-- [ ] Each test failed for expected reason (feature missing, not typo)
-- [ ] Wrote minimal code to pass each test
-- [ ] All tests pass
-- [ ] Output pristine (no errors, warnings)
-- [ ] Tests use real code (mocks only if unavoidable)
-- [ ] Edge cases and errors covered
-
-Can't check all boxes? You skipped TDD. Start over.
+The one worth re-reading is *failed for the right reason*: a test that failed on
+a typo and then passed once the typo was fixed never tested the feature at all,
+and it will keep passing after the feature breaks.
 
 ## When Stuck
 
@@ -306,15 +300,9 @@ Can't check all boxes? You skipped TDD. Start over.
 
 ## Debugging Integration
 
-Bug found? Write failing test reproducing it. Follow TDD cycle. Test proves fix and prevents regression.
+Bug found? Write a failing test that reproduces it, then follow the cycle. The
+test does double duty: it proves the fix works, and it's the thing that catches
+the bug if it comes back — which bugs with an unclear root cause tend to do.
 
-Never fix bugs without a test.
-
-## Final Rule
-
-```
-Production code → test exists and failed first
-Otherwise → not TDD
-```
-
-No exceptions without your human partner's permission.
+A fix without a reproducing test can't distinguish "fixed" from "no longer
+reproducing right now."

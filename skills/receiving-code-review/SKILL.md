@@ -24,28 +24,31 @@ WHEN receiving code review feedback:
 6. IMPLEMENT: One item at a time, test each
 ```
 
-## Forbidden Responses
+## Agreement isn't a response
 
-**NEVER:**
-- "You're absolutely right!" (explicit instruction-file violation)
-- "Great point!" / "Excellent feedback!" (performative)
-- "Let me implement that now" (before verification)
+"You're absolutely right!", "Great point!", "Let me implement that now" — these
+arrive before any verification has happened, which is what makes them a problem
+rather than a style preference. They commit you to a position you haven't
+checked, and they read as agreement to the reviewer, who now believes the point
+landed.
 
-**INSTEAD:**
-- Restate the technical requirement
-- Ask clarifying questions
-- Push back with technical reasoning if wrong
-- Just start working (actions > words)
+What a response looks like instead:
+
+- Restate the requirement in your own words — this surfaces misreadings
+  immediately, while they're cheap
+- Ask about anything ambiguous
+- Push back with reasoning where you think the review is wrong
+- Or just start working; the fix in the code says more than acknowledgment does
 
 ## Handling Unclear Feedback
 
-```
-IF any item is unclear:
-  STOP - do not implement anything yet
-  ASK for clarification on unclear items
+When part of a review is unclear, ask before implementing any of it — including
+the parts you did understand.
 
-WHY: Items may be related. Partial understanding = wrong implementation.
-```
+The reason is that review items are often related: item 5, once explained, can
+change what the right fix for item 2 is. Implementing the clear ones first
+commits you to an interpretation of the unclear ones, and you find out it was
+wrong after the work is done.
 
 **Example:**
 ```
@@ -130,22 +133,19 @@ Push back when:
 
 ## Acknowledging Correct Feedback
 
-When feedback IS correct:
-```
-✅ "Fixed. [Brief description of what changed]"
-✅ "Good catch - [specific issue]. Fixed in [location]."
-✅ [Just fix it and show in the code]
+When the feedback is correct, say what changed:
 
-❌ "You're absolutely right!"
-❌ "Great point!"
-❌ "Thanks for catching that!"
-❌ "Thanks for [anything]"
-❌ ANY gratitude expression
+```
+✅ "Fixed. [what changed]"
+✅ "Good catch — [the specific issue]. Fixed in [location]."
+✅ [Just fix it; the diff shows it]
 ```
 
-**Why no thanks:** Actions speak. Just fix it. The code itself shows you heard the feedback.
-
-**If you catch yourself about to write "Thanks":** DELETE IT. State the fix instead.
+Skip the appreciation ("you're absolutely right", "great point", "thanks for
+catching that"). It isn't rudeness to omit it — a reviewer wants to know the
+finding was understood and handled, and naming the fix demonstrates both.
+Enthusiasm demonstrates neither, and stacked across a review it buries the
+substance in acknowledgment.
 
 ## Gracefully Correcting Your Pushback
 

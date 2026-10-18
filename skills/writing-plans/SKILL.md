@@ -7,9 +7,19 @@ description: Use when you have a spec or requirements for a multi-step task, bef
 
 ## Overview
 
-Write comprehensive implementation plans assuming the engineer has zero context for our codebase and questionable taste. Document everything they need to know: which files to touch for each task, code, testing, docs they might need to check, how to test it. Give them the whole plan as bite-sized tasks. DRY. YAGNI. TDD. Frequent commits.
+Write implementation plans for a reader who is a capable developer but has no
+context on this codebase, this toolset, or this problem domain — and who will
+read one task in isolation, without the conversation that produced the plan.
 
-Assume they are a skilled developer, but know almost nothing about our toolset or problem domain. Assume they don't know good test design very well.
+That reader is why the plan carries exact file paths, exact signatures, real
+test code, and the commands to run. Anything you leave implicit, they'll resolve
+by guessing, and their guess will be reasonable and wrong in ways that only
+surface three tasks later.
+
+Write to that gap, not to a low opinion of the reader — the plan's job is to
+transfer decisions you've already made, so they can spend their judgment on the
+implementation instead of re-deriving your intent. DRY. YAGNI. TDD. Frequent
+commits.
 
 **Announce at start:** "I'm using the writing-plans skill to create the implementation plan."
 
@@ -42,14 +52,21 @@ deliverable needs them; split only where a reviewer could meaningfully
 reject one task while approving its neighbor. Each task ends with an
 independently testable deliverable.
 
-## Bite-Sized Task Granularity
+## Step Granularity
 
-**Each step is one action (2-5 minutes):**
-- "Write the failing test" - step
-- "Run it to make sure it fails" - step
-- "Implement the minimal code to make the test pass" - step
-- "Run the tests and make sure they pass" - step
-- "Commit" - step
+A step is one action, small enough that its outcome is unambiguous — done or not
+done, passed or failed. The TDD cycle is the usual shape:
+
+- Write the failing test
+- Run it, confirm it fails for the right reason
+- Write the minimal implementation
+- Run the tests, confirm they pass
+- Commit
+
+Spend the detail where the decision is: the exact test case, the exact
+signature, the specific command. Mechanical consequences of those decisions
+don't need their own steps — a plan that narrates every keystroke buries the
+three lines that actually carried information.
 
 ## Plan Document Header
 
@@ -159,10 +176,8 @@ After saving the plan, offer execution choice:
 
 **Which approach?"**
 
-**If Subagent-Driven chosen:**
-- **REQUIRED SUB-SKILL:** Use superpowers:subagent-driven-development
-- Fresh subagent per task + two-stage review
+**If Subagent-Driven chosen:** use superpowers:subagent-driven-development —
+fresh subagent per task, two-stage review.
 
-**If Inline Execution chosen:**
-- **REQUIRED SUB-SKILL:** Use superpowers:executing-plans
-- Batch execution with checkpoints for review
+**If Inline Execution chosen:** use superpowers:executing-plans — batch execution
+with checkpoints.

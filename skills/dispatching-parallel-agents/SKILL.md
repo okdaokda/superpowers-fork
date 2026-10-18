@@ -13,6 +13,13 @@ When you have multiple unrelated failures (different test files, different subsy
 
 **Core principle:** Dispatch one agent per independent problem domain. Let them work concurrently.
 
+**Delegation is not free, so the domains have to be genuinely big.** Every agent re-establishes context, re-explores the code, and reports back, and then you read the report — that overhead is paid per agent, whether the task was large or trivial. It's worth paying when each domain is a real investigation. It is not worth paying to split one modest job into pieces, and it is not worth paying for work you could finish yourself in a handful of tool calls.
+
+Two guardrails that follow from that:
+
+- **One agent beats several** when one can cover the work. Reach for parallel dispatch because the domains are independent, not because parallelism feels faster.
+- **Stay under 20 parallel agents** unless your human partner asks for more.
+
 ## When to Use
 
 ```dot
@@ -158,10 +165,12 @@ Agent 3 → Fix tool-approval-race-conditions.test.ts
 
 **Integration:** All fixes independent, no conflicts, full suite green
 
-## Verification
+## After they return
 
-After agents return:
-1. **Review each summary** - Understand what changed
-2. **Check for conflicts** - Did agents edit same code?
-3. **Run full suite** - Verify all fixes work together
-4. **Spot check** - Agents can make systematic errors
+Read the summaries and run the full suite. Independent fixes can still collide
+where they meet — the suite is what tells you whether they did, and it's a fact
+you can't get any other way.
+
+Take each agent's account of its own work at face value; re-deriving it spends
+the context the delegation was meant to save. The suite already covers the case
+where an agent was wrong about its fix.

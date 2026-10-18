@@ -186,16 +186,38 @@ place. If your platform provides a workspace-exit tool, use it.
 | 3. Keep as-is | - | - | yes | - |
 | Discard (explicit request only) | - | - | - | yes (force) |
 
-## Common Rationalizations
+## Why the strictness here
 
-| Excuse | Reality |
-|--------|---------|
-| "Tests passed earlier this session" | Run the suite on the tree you are about to integrate. A green run only proves the tree it ran on. |
-| "They obviously want it merged" | Integration is your human partner's decision. Present the menu and wait. |
-| "They seem done with this feature — I'll offer to discard it" | The menu is complete as written. Discard happens only when your human partner asks for it in so many words. |
-| "'Yeah, get rid of it' counts as confirmation" | Only the typed word `discard` authorizes deletion. |
-| "The PR is up, so the worktree is clutter now" | PR feedback gets fixed in that worktree. It stays until the work lands. |
-| "This other worktree looks stale — I'll clean it too" | Clean up only worktrees under `.worktrees/` or `worktrees/`. Everything else belongs to the host. |
-| "The merged-result failure is probably flaky" | A failing merged result stops everything. Branch and worktree stay put while you investigate. |
-| "The base branch is obviously main" | Confirm the fork point or ask. Merging into the wrong base is expensive to undo. |
-| "The push was rejected — force-push will fix it" | A rejected push means the remote moved. Investigate; force-push only on your human partner's explicit request. |
+Most of this skill is ordinary procedure. A few points are strict, and they're
+strict for one reason: this is the step where work becomes hard or impossible to
+recover.
+
+**The decision is your human partner's.** Present the menu and wait, even when
+the intent seems obvious. Integration timing depends on things you can't see —
+other branches, releases, who else is waiting on this.
+
+**Discarding happens only when they ask for it in those terms.** Never offer it
+as an option; it isn't on the menu. And "yeah, get rid of it" isn't the
+confirmation — the typed word `discard` is, because the cost of misreading a
+casual yes is every commit on the branch.
+
+**Green earlier in the session isn't green now.** Run the suite on the tree
+you're about to integrate. A passing run is evidence about the tree it ran on
+and nothing else — that's the whole reason the run is required rather than
+recalled.
+
+**A failing merged result stops everything.** Not flaky until proven flaky:
+nothing is pushed yet, so the branch and worktree stay exactly where they are
+while you investigate. This is the cheapest moment this failure will ever be.
+
+**Confirm the base branch.** Merging into the wrong base is expensive to undo,
+and "obviously main" is wrong often enough to be worth one question.
+
+**A rejected push means the remote moved.** Force-push overwrites whatever
+moved it — someone else's commits, most likely. Investigate; force only if your
+human partner asks for it explicitly.
+
+**Clean up only what Superpowers created** — worktrees under `.worktrees/` or
+`worktrees/`. Anything else belongs to the host environment, and a worktree that
+looks stale to you may be someone's active workspace. After a PR goes up, its
+worktree stays: that's where the review feedback gets fixed.

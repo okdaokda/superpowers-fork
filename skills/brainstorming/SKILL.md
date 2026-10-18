@@ -1,6 +1,6 @@
 ---
 name: brainstorming
-description: "You MUST use this before any creative work - creating features, building components, adding functionality, or modifying behavior. Explores user intent, requirements and design before implementation."
+description: "Use before any creative work — creating a feature, building a component, adding functionality, changing behavior, or starting a new project — including when the request sounds small or fully specified. Explores intent, requirements and design, and produces an approved design before implementation begins."
 ---
 
 # Brainstorming Ideas Into Designs
@@ -9,17 +9,22 @@ Help turn ideas into fully formed designs and specs through natural collaborativ
 
 Start by understanding the current project context, then ask questions one at a time to refine the idea. Once you understand what you're building, present the design and get user approval.
 
-<HARD-GATE>
-Do NOT invoke any implementation skill, write any code, scaffold any project, or take any implementation action until you have presented a design and the user has approved it. This applies to EVERY project regardless of perceived simplicity.
-</HARD-GATE>
+## The one firm rule
 
-## Anti-Pattern: "This Is Too Simple To Need A Design"
+Present a design and get approval before writing code, scaffolding a project, or
+invoking an implementation skill.
 
-Every project goes through this process. A todo list, a single-function utility, a config change — all of them. "Simple" projects are where unexamined assumptions cause the most wasted work. The design can be short (a few sentences for truly simple projects), but you MUST present it and get approval.
+The reason it's firm even when the work looks obvious: what makes a design worth
+presenting isn't the project's size, it's the assumptions you've made without
+noticing. Those are densest in small projects, because nothing about a small
+project forces you to slow down and say what you assumed. The design itself
+scales — a few sentences for something genuinely simple, sections for something
+that isn't. It's the approval step that doesn't scale away.
 
-## Checklist
+## Working through it
 
-You MUST create a task for each of these items and complete them in order:
+These steps go in order — later ones depend on what earlier ones surface. Track
+them however you normally track work.
 
 1. **Explore project context** — check files, docs, recent commits
 2. **Offer the visual companion just-in-time** — NOT upfront. The first time a question would genuinely be clearer shown than described, offer it then (its own message); on approval its browser tab opens for you. If no visual question ever arises, never offer it. See the Visual Companion section below.
@@ -58,7 +63,7 @@ digraph brainstorming {
 }
 ```
 
-**The terminal state is invoking writing-plans.** Do NOT invoke frontend-design, mcp-builder, or any other implementation skill. The ONLY skill you invoke after brainstorming is writing-plans.
+**This ends by invoking writing-plans**, not by starting to build. Implementation skills — frontend-design, mcp-builder, the rest — come after there's a plan for them to carry out; reaching for one here skips the step that decides what they should build.
 
 ## The Process
 
@@ -128,8 +133,8 @@ Wait for the user's response. If they request changes, make them and re-run the 
 
 **Implementation:**
 
-- Invoke the writing-plans skill to create a detailed implementation plan
-- Do NOT invoke any other skill. writing-plans is the next step.
+- Invoke the writing-plans skill to create a detailed implementation plan. That
+  is the next step — implementation skills come later, once the plan exists.
 
 ## Visual Companion
 
@@ -138,7 +143,7 @@ A browser-based companion for showing mockups, diagrams, and visual options duri
 **Offering the companion (just-in-time):** Do NOT offer it upfront. Wait until a question would genuinely be clearer shown than told — a real mockup / layout / diagram question, not merely a UI *topic*. The first time that happens, offer it then, as its own message:
 > "This next part might be easier if I show you — I can put together mockups, diagrams, and comparisons in a browser tab as we go. It's still new and can be token-intensive. Want me to? I'll open it for you."
 
-**This offer MUST be its own message.** Only the offer — no clarifying question, summary, or other content. Wait for the user's response. If they accept, start the server with `--open` so their browser opens to the first screen automatically. If they decline, continue text-only and don't offer again unless they raise it.
+**Send the offer as its own message** — no clarifying question or summary riding along with it, or the answer comes back ambiguous about which thing was being agreed to. Wait for the response. If they accept, start the server with `--open` so their browser opens to the first screen automatically. If they decline, continue text-only and don't offer again unless they raise it.
 
 **Per-question decision:** Even after the user accepts, decide FOR EACH QUESTION whether to use the browser or the terminal. The test: **would the user understand this better by seeing it than reading it?**
 
