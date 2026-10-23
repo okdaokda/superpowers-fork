@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Shared launcher for the smoke commands. Each bin/<command> is a thin
+# wrapper that execs this with its own name, so the interpreter choice lives in
+# one place.
+#
+# The smoke stage is Python (stdlib + PyYAML for smoke.yaml). PyYAML is used from
+# the system python3 when it is already importable; otherwise uv supplies it for
+# this run only (`uv run --with pyyaml`), which installs nothing into the project
+# or the global environment.
+#
+# -P keeps the current directory off sys.path: the commands run from inside the
+# target project, and a file there named like a stdlib module (json.py, yaml.py)
+# must not be imported in place of the real one.
+#
+# Usage: _run COMMAND [ARGS...]
+set -euo pipefail
+
+if [ $# -lt 1 ]; then
+  echo "usage: _run COMMAND [ARGS...]" >&2
+  exit 2
+fi
+
+SCRIPTS_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$SCRIPTS_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+if python3 -c 'import sys, yaml; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  exec python3 -P -m smoke_stage.cli "$@"
+elif command -v uv >/dev/null 2>&1; then
+  exec uv run --quiet --no-project --python '>=3.11' --with pyyaml \
+    python -P -m smoke_stage.cli "$@"
+else
+  echo "smoke: need python3 >= 3.11 with PyYAML, or uv to supply it" >&2
+  exit 2
+fi

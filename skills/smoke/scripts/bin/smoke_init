@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Set the project up for smoke scenarios: smoke.yaml, .env.smoke.example,
+# the scenario conftest guard, .gitignore lines and deny rules. Commits nothing.
+#
+# Usage: smoke_init
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" smoke_init "$@"

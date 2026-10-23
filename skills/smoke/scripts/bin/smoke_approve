@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Accept changed smoke scenarios into .smoke.lock. Works only for a person at an
+# interactive terminal (types a random word); an agent can only ask for it.
+#
+# Usage: smoke_approve
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" smoke_approve "$@"

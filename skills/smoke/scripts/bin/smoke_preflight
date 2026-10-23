@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Check that the smoke run is safe and possible: every variable from
+# .env.smoke.example has a value, addresses are staging, nothing equals production,
+# and the configured checks (bot getMe, database port, commands) pass.
+#
+# Usage: smoke_preflight
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" smoke_preflight "$@"

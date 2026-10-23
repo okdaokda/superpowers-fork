@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Start the real app and run the smoke scenarios against it (see smoke_stage/run.py).
+# Exit 0 passed, 1 failed, 2 refused or the app did not come up, 4 scenarios changed.
+#
+# Usage: smoke_run
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" smoke_run "$@"

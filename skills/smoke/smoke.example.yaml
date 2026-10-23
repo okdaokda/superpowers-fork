@@ -1,0 +1,43 @@
+# Smoke stage settings (superpowers: smoke). Every key except app_cmd is
+# optional; the values shown are the defaults unless noted. This file is hashed
+# into .smoke.lock with the scenarios: after smoke_lock, changing it needs
+# smoke_approve (a person at a terminal).
+
+# --- Scenarios and secrets ---------------------------------------------------
+dir: tests/smoke/
+env_file: .env.smoke              # gitignored; values filled in by a person
+env_example: .env.smoke.example   # committed; the names every value needs
+prod_env_files: [.env]            # no smoke value may equal one of these
+public_env: []                    # names whose values are not secret (ids, usernames)
+
+# Every address in the smoke values (scheme://host, host:port) must be one of
+# these. Add a staging host here, never a production one.
+allowed_hosts: [localhost, 127.0.0.1, "::1"]
+telegram_api: https://api.telegram.org
+
+# Reachability checks smoke_preflight runs before anything starts.
+checks: []
+#  - {type: telegram_bot, token_env: SMOKE_BOT_TOKEN}   # getMe answers ok
+#  - {type: tcp, url_env: SMOKE_DATABASE_URL}            # the port accepts a connection
+#  - {type: cmd, run: "{root}/.venv/bin/python tests/smoke/check_session.py"}
+
+# --- Running ------------------------------------------------------------------
+# {root} is the repository root. Commands get the env file's values and TDD_SMOKE=1.
+setup_cmd: ""      # e.g. "docker compose -f {root}/docker-compose.smoke.yml up -d --wait && alembic upgrade head"
+# REQUIRED: starts the real app in the foreground; smoke_run backgrounds it and
+# stops its whole process group afterwards. A Telegram bot on webhooks runs in
+# polling mode here (or this command opens a tunnel first).
+app_cmd: "python -m app"
+ready_timeout: 30
+# {log: "text the app prints when ready"} or {cmd: "exits 0 when ready"};
+# null: the app only has to stay up for ready_timeout seconds.
+ready_check: null
+# {tests} expands to the scenario directory, or to the failed scenarios on a rerun.
+cmd: "python -m pytest -q {tests}"
+teardown_cmd: ""
+timeout: 900
+# A failed scenario is rerun this many times and fails only if every run fails;
+# the report marks one that passed on a rerun as flaky.
+smoke_retries: 1
+# Fix rounds after a failed run, then the failures go to your human partner.
+max_smoke_rounds: 2

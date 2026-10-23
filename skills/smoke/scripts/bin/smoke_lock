@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Hash the scenarios, smoke.yaml and .env.smoke.example into .smoke.lock and
+# commit them. Once per plan; later changes go through smoke_approve.
+#
+# Usage: smoke_lock
+set -euo pipefail
+exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" smoke_lock "$@"
