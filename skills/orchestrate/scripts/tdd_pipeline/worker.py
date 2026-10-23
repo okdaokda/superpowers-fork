@@ -264,6 +264,21 @@ def deny_edit_rules(dirs: list[Path]) -> list[str]:
     return rules
 
 
+def smoke_deny_rules(root: Path) -> list[str]:
+    """Close the smoke scenarios, the smoke env file and session files to Read —
+    in the main checkout and in every worktree under it. A worker that saw the
+    scenario would fit its code to it instead of to the spec; the env file and
+    sessions are secrets no model needs. Nothing without a smoke.yaml."""
+    from .config import smoke_dir
+
+    d = smoke_dir(root)
+    if not d:
+        return []
+    a = str(Path(root).resolve()).rstrip("/")
+    return [f"Read(/{a}/{d.rstrip('/')})", f"Read(/{a}/{d}**)", f"Read(/{a}/**/{d}**)",
+            f"Read(/{a}/**/.env.smoke)", f"Read(/{a}/**/*.session)"]
+
+
 def worker_settings(root: Path, home: Path | None = None, deny_read: list[Path] | None = None) -> dict:
     """Settings passed to every worker with --settings.
 
@@ -276,6 +291,9 @@ def worker_settings(root: Path, home: Path | None = None, deny_read: list[Path] 
     done with settings and not with --bare (that drops hooks too).
 
     Flag settings outrank user/project/local, so `false` here wins.
+
+    With a smoke.yaml, the smoke scenarios and secrets are closed too
+    (smoke_deny_rules).
 
     The main checkout's .pipeline/logs is closed to reading (deny_read
     defaults to it): it holds the drafts of independent implementations,
@@ -291,7 +309,7 @@ def worker_settings(root: Path, home: Path | None = None, deny_read: list[Path] 
         root / ".claude" / "settings.local.json",
     ]
     names = sorted({n for src in sources for n in _enabled_plugins(src)})
-    deny = deny_read_rules([root / LOGS_REL] if deny_read is None else deny_read)
+    deny = deny_read_rules([root / LOGS_REL] if deny_read is None else deny_read) + smoke_deny_rules(root)
     return {"enabledPlugins": {n: False for n in names}, "permissions": {"deny": deny}}
 
 

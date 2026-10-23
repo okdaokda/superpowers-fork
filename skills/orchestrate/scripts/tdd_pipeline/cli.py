@@ -142,8 +142,10 @@ def cmd_draft_check(args: list[str]) -> int:
 def cmd_lock_fix_tasks(args: list[str]) -> int:
     from . import fixtasks
 
+    smoke = "--smoke" in args
+    args = [a for a in args if a != "--smoke"]
     if len(args) != 1:
-        _err("usage: lock_fix_tasks PLAN_JSON")
+        _err("usage: lock_fix_tasks [--smoke] PLAN_JSON")
         return 2
     root = config_mod.repo_root()
     cfg = config_mod.load(root)
@@ -151,7 +153,7 @@ def cmd_lock_fix_tasks(args: list[str]) -> int:
         plan, rel = _load_plan(root, cfg, args[0])
     except plan_mod.PlanError as e:
         return _print_plan_errors("lock_fix_tasks", e)
-    rc, lines = fixtasks.lock_fix_tasks(root, cfg, plan, rel)
+    rc, lines = fixtasks.lock_fix_tasks(root, cfg, plan, rel, smoke=smoke)
     print("\n".join(lines))
     return rc
 
@@ -247,11 +249,11 @@ def cmd_hack_scan(args: list[str]) -> int:
 def cmd_close_pipeline(args: list[str]) -> int:
     from .final import close_pipeline
 
-    if args:
-        _err("usage: close_pipeline")
+    if args not in ([], ["--skip-smoke"]):
+        _err("usage: close_pipeline [--skip-smoke]")
         return 2
     root = config_mod.repo_root()
-    rc, lines = close_pipeline(root, config_mod.load(root))
+    rc, lines = close_pipeline(root, config_mod.load(root), skip_smoke=bool(args))
     print("\n".join(lines))
     return rc
 

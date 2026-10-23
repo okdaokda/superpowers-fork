@@ -57,6 +57,7 @@ class Round:
     n: int
     lock: str
     started: str
+    head: str = ""  # the commit the app ran from (close_pipeline compares it with main)
     approved: bool = True
     status: str = "error"  # passed | failed | error | refused
     scenarios: list[Scenario] = field(default_factory=list)
@@ -183,7 +184,8 @@ def smoke_run(cfg: Config) -> tuple[int, list[str]]:
 
     report = load_report(cfg)
     rounds = report.setdefault("rounds", [])
-    rnd = Round(n=len(rounds) + 1, lock=lock_sha, started=_now(), approved=not changed)
+    rnd = Round(n=len(rounds) + 1, lock=lock_sha, started=_now(), approved=not changed,
+                head=util.git_out(cfg.root, "rev-parse", "HEAD"))
     log_dir = cfg.root / STATE_DIR / "logs" / f"round-{rnd.n}"
     rnd.logs = str(log_dir.relative_to(cfg.root))
 

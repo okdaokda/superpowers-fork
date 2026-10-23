@@ -20,6 +20,11 @@ without a person because it can only *add*:
 
 Nothing an earlier test demanded can be weakened through it. It commits the
 additions and relocks (lock.relock), counting the round in the manifest.
+
+With --smoke the round answers a failed smoke run (skill `smoke`) instead of
+the review: every new task names its scenario in "smoke", its test reproduces
+the failure on fakes, and the round counts toward max_smoke_rounds from
+smoke.yaml — a separate budget, so smoke failures don't use up review rounds.
 """
 
 from __future__ import annotations
@@ -28,14 +33,14 @@ import json
 from pathlib import Path
 
 from . import draft, final, gitutil, lessons, lock
-from .config import Config
+from .config import SMOKE_CONFIG, Config, smoke_settings
 from .gitutil import LOCK_TAG
 from .plan import Plan
 from .verify import prior_state, verify_red
 
 
-def lock_fix_tasks(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple[int, list[str]]:
-    head = "lock_fix_tasks:"
+def lock_fix_tasks(root: Path, cfg: Config, plan: Plan, plan_path: str, smoke: bool = False) -> tuple[int, list[str]]:
+    head = "lock_fix_tasks --smoke:" if smoke else "lock_fix_tasks:"
     if not gitutil.tag_exists(root):
         return 3, [f"{head} no open pipeline ({LOCK_TAG} missing) — fix tasks go through write-tests and lock_tests"]
     if gitutil.current_branch(root) != cfg["main_branch"]:
@@ -45,10 +50,19 @@ def lock_fix_tasks(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple
         return 1, [f"{head} the lock is for {manifest.get('plan')!r}, not {plan_path!r}"]
     problems: list[str] = []
 
-    rounds = int(manifest.get("fix_rounds") or 0)
-    if rounds >= cfg["max_fix_rounds"]:
-        return 1, [f"{head} {rounds} fix round(s) already (max_fix_rounds: {cfg['max_fix_rounds']}) — the remaining "
-                   "findings go to your human partner; unlock_tests is the manual way past this"]
+    if smoke:
+        if not (root / SMOKE_CONFIG).exists():
+            return 1, [f"{head} no {SMOKE_CONFIG} — smoke fix rounds need the smoke stage set up"]
+        mx = smoke_settings(root).get("max_smoke_rounds", 2)
+        mx = mx if isinstance(mx, int) and not isinstance(mx, bool) else 2
+        rounds, limit_key = int(manifest.get("smoke_rounds") or 0), "max_smoke_rounds"
+    else:
+        mx, rounds, limit_key = cfg["max_fix_rounds"], int(manifest.get("fix_rounds") or 0), "max_fix_rounds"
+    if rounds >= mx:
+        what = "failed smoke scenarios" if smoke else "findings"
+        kind = "smoke fix" if smoke else "fix"
+        return 1, [f"{head} {rounds} {kind} round(s) already ({limit_key}: {mx}) — the remaining {what} go to your human "
+                   "partner; unlock_tests is the manual way past this"]
 
     # The plan: old tasks as locked, new ones fix tasks in one new last wave.
     raw = gitutil.show(root, f"{LOCK_TAG}:{plan_path}")
@@ -68,6 +82,10 @@ def lock_fix_tasks(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple
         problems.append("no new tasks in the plan — add each fix as a task with \"fix\": true in a new last wave")
     last = max((int(t.get("wave", 0)) for t in old_tasks.values()), default=0)
     for t in new:
+        if smoke and not t.smoke:
+            problems.append(f"task {t.id}: a smoke fix task names its failed scenario in \"smoke\"")
+        if not smoke and t.smoke:
+            problems.append(f"task {t.id}: names a smoke scenario — smoke fix tasks go through lock_fix_tasks --smoke")
         if not t.fix:
             problems.append(f"task {t.id}: a task added after the final step needs \"fix\": true")
         if t.wave != last + 1:
@@ -120,14 +138,17 @@ def lock_fix_tasks(root: Path, cfg: Config, plan: Plan, plan_path: str) -> tuple
     changed = gitutil.status_paths(root)
     gitutil.git(root, "add", "-A", "--", *changed)
     ids = [t.id for t in new]
+    source = "smoke run" if smoke else "review"
     gitutil.git(root, "commit", "-q", "-m",
-                f"Test: Fix tasks {', '.join(ids)} after review round {rounds + 1} (lock_fix_tasks)")
+                f"Test: Fix tasks {', '.join(ids)} after {source} round {rounds + 1} (lock_fix_tasks)")
     old_sha, new_sha = lock.relock(root, cfg, plan, plan_path, vr.tests_per_task, {
-        "kind": "fix_tasks", "tasks": ids, "round": rounds + 1, "commit": gitutil.out(root, "rev-parse", "HEAD"),
-        "summary": f"fix tasks {', '.join(ids)}",
+        "kind": "smoke_fix_tasks" if smoke else "fix_tasks", "tasks": ids, "round": rounds + 1,
+        "commit": gitutil.out(root, "rev-parse", "HEAD"), "summary": f"fix tasks {', '.join(ids)}",
     })
+    nxt = "orchestrate (only the fix tasks run), final_verify, then smoke_run again." if smoke else \
+        "orchestrate (only the fix tasks run), then final_verify."
     return 0, [
-        f"{head} added fix task(s) {', '.join(ids)} (round {rounds + 1} of {cfg['max_fix_rounds']}); "
+        f"{head} added fix task(s) {', '.join(ids)} (round {rounds + 1} of {mx}); "
         f"relocked {old_sha[:10]} → {new_sha[:10]}, the old lock kept as {gitutil.SUPERSEDED_PREFIX}{old_sha[:10]}.",
-        "Next: orchestrate (only the fix tasks run), then final_verify.",
+        f"Next: {nxt}",
     ]

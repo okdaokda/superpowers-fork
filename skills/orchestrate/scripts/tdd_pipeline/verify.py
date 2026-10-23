@@ -28,6 +28,7 @@ from pathlib import Path
 from . import adapters, gitutil, paths
 from .adapters.base import ERROR, FAILED, PASSED, SKIPPED
 from .config import Config
+from .config import smoke_dir as config_smoke_dir
 from .plan import Plan
 
 
@@ -50,10 +51,13 @@ class VerifyResult:
 def outside_plan_tests(root: Path, cfg: Config, plan: Plan) -> list[str]:
     """Test files under test_dirs that no task owns (`root`: the tree to look in)."""
     planned = set(plan.all_tests())
+    smoke = config_smoke_dir(root)
     out = []
     for p in gitutil.listed_files(root):
         if p in planned or not p.endswith(".py"):
             continue
+        if smoke and p.startswith(smoke):
+            continue  # smoke scenarios run only in smoke_run, against the real app
         if not any(p.startswith(d.rstrip("/") + "/") for d in cfg["test_dirs"]):
             continue
         base = p.rsplit("/", 1)[-1]

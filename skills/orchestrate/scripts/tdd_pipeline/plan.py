@@ -17,7 +17,8 @@ not overlap and may not include shared files.
 
 A task may carry "fix": true — a change to already-merged code, added after
 the pipeline's final step. Its tests fail against the current code rather
-than against a stub.
+than against a stub. A fix task for a failed smoke scenario also names it:
+"smoke": "tests/smoke/test_start.py::test_greeting" (lock_fix_tasks --smoke).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ class Task:
     files: list[str]
     wave: int
     fix: bool = False
+    smoke: str = ""
 
 
 @dataclass
@@ -131,7 +133,7 @@ def from_dict(data, source: str = "PLAN.json", root: Path | None = None, shared_
             if tid in seen_ids:
                 errors.append(f"{where}: duplicate id")
             seen_ids.add(tid)
-        unknown = sorted(set(rt) - {"id", "desc", "tests", "files", "wave", "fix"})
+        unknown = sorted(set(rt) - {"id", "desc", "tests", "files", "wave", "fix", "smoke"})
         if unknown:
             errors.append(f"{where}: unknown keys: {', '.join(unknown)}")
         desc = rt.get("desc")
@@ -171,7 +173,13 @@ def from_dict(data, source: str = "PLAN.json", root: Path | None = None, shared_
             fix = False
         if fix and wave == 0:
             errors.append(f"{where}: a fix task changes merged code, so it can't be in wave 0")
-        tasks.append(Task(id=tid, desc=desc, tests=lists["tests"], files=lists["files"], wave=wave, fix=fix))
+        smoke = rt.get("smoke", "")
+        if not isinstance(smoke, str):
+            errors.append(f"{where}: smoke must be the id of the failed smoke scenario")
+            smoke = ""
+        if smoke and not fix:
+            errors.append(f"{where}: smoke names the scenario a fix task repairs, so it needs \"fix\": true")
+        tasks.append(Task(id=tid, desc=desc, tests=lists["tests"], files=lists["files"], wave=wave, fix=fix, smoke=smoke))
 
     errors.extend(_cross_checks(tasks, shared_files))
     if errors:

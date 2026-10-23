@@ -28,6 +28,8 @@ protected:
   - .tests.lock
   - .claude/settings.json
   - .pipeline/bin/guard_hook
+  - smoke.yaml
+  - .smoke.lock
 
 # Files only wave 0 may own: workers never edit them or add dependencies.
 shared_files:

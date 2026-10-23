@@ -12,6 +12,7 @@ source "$SCRIPT_DIR/tdd-pipeline-helpers.sh"
 
 FAILURES=0
 TEST_ROOT=""
+LAST_OUT=""
 
 pass() { echo "  [PASS] $1"; }
 fail() {
@@ -35,6 +36,7 @@ expect_rc() {
     shift 3
     local out rc=0
     out="$("$@" 2>&1)" || rc=$?
+    LAST_OUT="$out"
     if [[ "$rc" -ne "$want" ]]; then
         fail "$name (exit $rc, want $want)"
         echo "$out" | sed 's/^/      /'
@@ -1303,6 +1305,88 @@ test_lock_fix_tasks() {
     cd "$REPO_ROOT"
 }
 
+# ---------------------------------------------------------------- smoke stage
+
+SBIN="$REPO_ROOT/skills/smoke/scripts/bin"
+
+# smoke_setup: the smoke stage as a plan's wave-0 smoke task leaves it — a
+# scenario that passes only inside smoke_run, an app that just stays up.
+smoke_setup() {
+    "$SBIN/smoke_init" >/dev/null
+    cat >smoke.yaml <<'YAML'
+app_cmd: "exec sleep 60"
+ready_timeout: 1
+cmd: "python3 -m pytest -q {tests}"
+timeout: 120
+max_smoke_rounds: 1
+YAML
+    cat >tests/smoke/test_real.py <<'PY'
+import os
+
+
+def test_runs_only_in_smoke_run():
+    assert os.environ.get("TDD_SMOKE") == "1"
+PY
+    : >.env.smoke
+    "$SBIN/smoke_lock" >/dev/null
+}
+
+test_smoke_pipeline() {
+    echo "--- smoke stage inside the TDD pipeline ---"
+    local repo scn="$TEST_ROOT/smokepipe.scn"
+    mkdir -p "$scn"
+    write_scenario "$scn/scenario.json" '{
+      "2": {"files": {"calc/ops.py": "@OPS"}},
+      "3": {"files": {"calc/parse.py": "@PARSE"}},
+      "4": {"files": {"calc/cli.py": "@CLI"}},
+      "5": {"files": {"calc/ops.py": "@OPS_BOOL"}}
+    }'
+    repo="$(PIPELINE_REPO_SETUP='smoke_setup' pipeline_repo smokepipe)"
+    cd "$repo"
+    if git rev-parse -q --verify refs/tags/tests-locked >/dev/null; then
+        pass "lock_tests passes with smoke scenarios that fail outside smoke_run"
+    else
+        fail "lock_tests passes with smoke scenarios that fail outside smoke_run"
+    fi
+    python3 -c 'import json,sys; m=json.load(open(".tests.lock")); sys.exit(0 if "tests/smoke/test_real.py" in m["files"] and "smoke.yaml" in m["files"] and ".smoke.lock" in m["files"] else 1)' \
+        && pass "the scenarios, smoke.yaml and .smoke.lock are under the test lock too" \
+        || fail "the scenarios, smoke.yaml and .smoke.lock are under the test lock too"
+    local ws
+    ws="$("$BIN/_run" worker_settings)"
+    python3 -c '
+import json, sys
+deny = json.load(open(sys.argv[1]))["permissions"]["deny"]
+root = sys.argv[2]
+want = [f"Read(/{root}/tests/smoke/**)", f"Read(/{root}/**/tests/smoke/**)", f"Read(/{root}/**/.env.smoke)"]
+sys.exit(0 if all(w in deny for w in want) else 1)' "$ws" "$repo" \
+        && pass "workers can't read the scenarios or the smoke env file (main checkout and worktrees)" \
+        || fail "workers can't read the scenarios or the smoke env file ($(cat "$ws"))"
+
+    expect_rc "the pipeline runs to the end" 0 "all waves merged" "$BIN/orchestrate"
+    expect_rc "final_verify's full run leaves the scenarios out" 0 "final_verify: ok" "$BIN/final_verify"
+    expect_rc "close_pipeline wants a smoke run" 1 "no smoke run yet" "$BIN/close_pipeline"
+    expect_rc "smoke_run inside the pipeline" 0 "1 passed, 0 failed" "$SBIN/smoke_run"
+
+    printf '%s' "$BOOL_TEST" >tests/test_ops_bool.py
+    add_plan_task '{"id": "5", "wave": 3, "fix": true, "smoke": "tests/smoke/test_real.py::test_runs_only_in_smoke_run", "desc": "add rejects booleans", "files": ["calc/ops.py"], "tests": ["tests/test_ops_bool.py"]}'
+    expect_rc "a smoke fix task without --smoke is refused" 1 "go through lock_fix_tasks --smoke" "$BIN/lock_fix_tasks" plan.json
+    expect_rc "lock_fix_tasks --smoke relocks" 0 "added fix task\(s\) 5 \(round 1 of 1\)" "$BIN/lock_fix_tasks" --smoke plan.json
+    grep -q "smoke_run again" <<<"$LAST_OUT" && pass "... and says smoke_run comes next" || fail "... and says smoke_run comes next"
+    python3 -c 'import json,sys; m=json.load(open(".tests.lock")); sys.exit(0 if m.get("smoke_rounds")==1 and not m.get("fix_rounds") else 1)' \
+        && pass "smoke rounds counted apart from review rounds" || fail "smoke rounds counted apart from review rounds"
+    expect_rc "the fix task runs" 0 "all waves merged" "$BIN/orchestrate"
+    expect_rc "close_pipeline wants a smoke run on main as it is now" 1 "run smoke_run again" "$BIN/close_pipeline"
+
+    printf 'from calc.ops import add\n\n\ndef test_x():\n    assert add(1, 1) == 3\n' >tests/test_ops_third.py
+    add_plan_task '{"id": "6", "wave": 4, "fix": true, "smoke": "tests/smoke/test_real.py::x", "desc": "again", "files": ["calc/ops.py"], "tests": ["tests/test_ops_third.py"]}'
+    expect_rc "a second smoke round is refused (max_smoke_rounds: 1)" 1 "1 smoke fix round\(s\) already \(max_smoke_rounds: 1\)" "$BIN/lock_fix_tasks" --smoke plan.json
+    fx_reset
+
+    expect_rc "smoke_run after the fix" 0 "1 passed" "$SBIN/smoke_run"
+    expect_rc "close_pipeline closes after a green smoke run" 0 "close_pipeline: closed" "$BIN/close_pipeline"
+    cd "$REPO_ROOT"
+}
+
 # pty_person BIN ARGS...: a person at a terminal answering a confirmation
 pty_person() {
     local bin="$1"
@@ -1480,7 +1564,7 @@ main() {
 
     # TDD_ONLY="test_a test_b" runs just those.
     local t
-    for t in ${TDD_ONLY:-test_plan_check test_pipeline_init test_guard_hook test_worker_settings test_verify_red test_lock test_final_verify test_hack_scan test_draft_check test_orchestrate_preflight test_orchestrate_happy test_orchestrate_stuck test_orchestrate_rejects test_orchestrate_regression test_orchestrate_rate_limit test_rate_limit_detection test_orchestrate_resume_after_kill test_orchestrate_relock test_after_final test_after_final_refusals test_orchestrate_lock_moved test_orchestrate_sessions test_autofix_happy test_autofix_draft_passes test_autofix_refusals test_autofix_limit test_autofix_barrier_and_resume test_lock_fix_tasks}; do
+    for t in ${TDD_ONLY:-test_plan_check test_pipeline_init test_guard_hook test_worker_settings test_verify_red test_lock test_final_verify test_hack_scan test_draft_check test_orchestrate_preflight test_orchestrate_happy test_orchestrate_stuck test_orchestrate_rejects test_orchestrate_regression test_orchestrate_rate_limit test_rate_limit_detection test_orchestrate_resume_after_kill test_orchestrate_relock test_after_final test_after_final_refusals test_orchestrate_lock_moved test_orchestrate_sessions test_autofix_happy test_autofix_draft_passes test_autofix_refusals test_autofix_limit test_autofix_barrier_and_resume test_lock_fix_tasks test_smoke_pipeline}; do
         "$t"
     done
 

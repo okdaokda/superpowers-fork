@@ -17,7 +17,10 @@ close_pipeline — final_verify, and only if it passes, moves the lock to
 tests-archive/<plan> and removes tests-locked. The pipeline is then closed:
 check 2 no longer applies, and the next feature in the repo locks afresh.
 It is a separate step on purpose: fixes after the hack review go through a
-new task, which needs the pipeline still open.
+new task, which needs the pipeline still open. In a project with a smoke.yaml
+it also wants the last smoke run (skill `smoke`) green, counted (scenarios as
+locked) and made on main as it is now — or a person who skips it with
+`close_pipeline --skip-smoke` at a terminal.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import json
 from pathlib import Path
 
 from . import gitutil, lock, paths, runner
-from .config import Config
+from .config import SMOKE_CONFIG, Config
 from .gitutil import APPROVED_PREFIX, ARCHIVE_PREFIX, LOCK_TAG
 
 
@@ -118,10 +121,41 @@ def final_verify(root: Path, cfg: Config) -> tuple[int, list[str]]:
     return (1 if failed else 0), lines
 
 
-def close_pipeline(root: Path, cfg: Config) -> tuple[int, list[str]]:
+def smoke_problem(root: Path, cfg: Config) -> str:
+    """Why the smoke stage does not let the pipeline close; '' if it does."""
+    if not (root / SMOKE_CONFIG).exists():
+        return ""
+    try:
+        last = json.loads((root / ".smoke" / "report.json").read_text(encoding="utf-8")).get("last") or {}
+    except (OSError, ValueError, AttributeError):
+        last = {}
+    if not last:
+        return "no smoke run yet — run smoke_run"
+    head = gitutil.out(root, "rev-parse", cfg["main_branch"])
+    if last.get("head") != head:
+        return f"the last smoke run was on {str(last.get('head'))[:10]}, {cfg['main_branch']} is at {head[:10]} — run smoke_run again"
+    if not last.get("approved"):
+        return "the last smoke run was on scenarios that differ from .smoke.lock (smoke_approve)"
+    if last.get("status") != "passed":
+        return f"the last smoke run did not pass ({last.get('status')})"
+    return ""
+
+
+def close_pipeline(root: Path, cfg: Config, skip_smoke: bool = False) -> tuple[int, list[str]]:
     rc, lines = final_verify(root, cfg)
     if rc != 0:
         return rc, lines + ["close_pipeline: not closed — final_verify must pass first"]
+    why = smoke_problem(root, cfg)
+    if why and not skip_smoke:
+        return 1, lines + [f"close_pipeline: not closed — {why}. Your human partner can close without it: "
+                           "close_pipeline --skip-smoke, in their terminal"]
+    if why:
+        ok, reason = lock._person_confirms([f"The smoke stage is not green: {why}.",
+                                            "Closing anyway leaves this feature unchecked against the real app."],
+                                           "close without smoke")
+        if not ok:
+            return 1, lines + [f"close_pipeline: {reason} — not closed"]
+        lines.append(f"close_pipeline: smoke skipped by a person ({why})")
     manifest = lock.locked_manifest(root) or {}
     base = Path(manifest.get("plan") or "plan").name
     for suffix in (".plan.json", ".json"):

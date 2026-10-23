@@ -3,6 +3,6 @@
 # as tests-archive/<plan> and remove tests-locked. Run after the hack review and any
 # fixes; the next feature in the repository then locks afresh.
 #
-# Usage: close_pipeline
+# Usage: close_pipeline [--skip-smoke]   (--skip-smoke: a person closes without a green smoke run)
 set -euo pipefail
 exec "${BASH:-bash}" "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/_run" close_pipeline "$@"

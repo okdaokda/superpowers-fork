@@ -33,6 +33,8 @@ DEFAULTS: dict[str, Any] = {
         ".tests.lock",
         ".claude/settings.json",
         ".pipeline/bin/guard_hook",
+        "smoke.yaml",
+        ".smoke.lock",
     ],
     # Files many tasks would touch. Only wave 0 may own them, so parallel
     # workers never race on them and never add dependencies.
@@ -215,3 +217,35 @@ def load(root: Path | None = None, required: bool = True) -> Config:
             raise ConfigError(f"no {CONFIG_NAME} at {root} (run pipeline_init)")
         return Config(root=root, values=copy.deepcopy(DEFAULTS), found=False)
     return Config(root=root, values=parse(path.read_text(encoding="utf-8")), found=True)
+
+
+SMOKE_CONFIG = "smoke.yaml"
+
+
+def smoke_dir(root: Path) -> str | None:
+    """The smoke scenario directory (skill `smoke`) if the project has a
+    smoke.yaml, else None. Read here without the smoke skill's code: the two
+    share only files. Scenarios never run in the pipeline's own test runs and
+    are closed to workers."""
+    path = root / SMOKE_CONFIG
+    if not path.exists():
+        return None
+    import yaml
+
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        data = {}
+    d = data.get("dir") if isinstance(data, dict) else None
+    return (d if isinstance(d, str) and d.strip("/") else "tests/smoke").strip("/") + "/"
+
+
+def smoke_settings(root: Path) -> dict:
+    """smoke.yaml as a plain mapping ({} without one); only for the few keys the pipeline reads."""
+    import yaml
+
+    try:
+        data = yaml.safe_load((root / SMOKE_CONFIG).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}

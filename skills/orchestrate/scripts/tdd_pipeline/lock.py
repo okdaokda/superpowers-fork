@@ -11,8 +11,8 @@
       "test_dirs": [...], "test_patterns": [...],
       "protected": [...], "shared_files": [...],
       "pipeline_base": "<sha of this plan's first lock>",   (absent: this one)
-      "history": [{"kind": "test_fix" | "fix_tasks", "from": sha, ...}],
-      "fix_rounds": 0
+      "history": [{"kind": "test_fix" | "fix_tasks" | "smoke_fix_tasks", "from": sha, ...}],
+      "fix_rounds": 0, "smoke_rounds": 0
     }
 
 A relock (`relock`) is how the pipeline itself replaces the lock: after the
@@ -194,6 +194,8 @@ def relock(root: Path, cfg: Config, plan: Plan, plan_path: str, tests_per_task: 
     )
     if event.get("kind") == "fix_tasks":
         manifest["fix_rounds"] = int(old.get("fix_rounds") or 0) + 1
+    elif event.get("kind") == "smoke_fix_tasks":
+        manifest["smoke_rounds"] = int(old.get("smoke_rounds") or 0) + 1
     (root / LOCK_FILE).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     gitutil.git(root, "add", "--", LOCK_FILE)
     total = sum(tests_per_task.values())
