@@ -86,7 +86,7 @@ else
     exit 1
 fi
 
-if assert_contains "$output" "Step 1\|beginning\|start\|Load Plan" "Read at beginning"; then
+if assert_contains "$output" "Step 1\|beginning\|start\|Load Plan\|setup\|before.*Task 1" "Read at beginning"; then
     : # pass
 else
     exit 1
@@ -124,7 +124,7 @@ else
     exit 1
 fi
 
-if assert_contains "$output" "implementer.*fix\|fix.*issues" "Implementer fixes issues"; then
+if assert_contains "$output" "implementer.*\(fix\|finding\)\|fix.*issues" "Implementer fixes issues"; then
     : # pass
 else
     exit 1

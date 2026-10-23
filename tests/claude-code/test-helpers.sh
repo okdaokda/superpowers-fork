@@ -28,6 +28,12 @@ run_with_timeout() {
     fi
 }
 
+# The checkout these tests live in. run_claude loads the plugin from here with
+# --plugin-dir, which replaces the installed superpowers for that one session:
+# without it, claude answers from the installed plugin (main), and a branch's
+# skill edits would go untested. SUPERPOWERS_PLUGIN_DIR overrides it.
+TEST_PLUGIN_DIR="${SUPERPOWERS_PLUGIN_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+
 # Run Claude Code with a prompt and capture output
 # Usage: run_claude "prompt text" [timeout_seconds] [allowed_tools]
 run_claude() {
@@ -37,7 +43,7 @@ run_claude() {
     local output_file=$(mktemp)
 
     # Build command as an argv array so timeout wraps claude directly.
-    local cmd=(claude -p "$prompt")
+    local cmd=(claude -p "$prompt" --plugin-dir "$TEST_PLUGIN_DIR")
     if [ -n "$allowed_tools" ]; then
         cmd+=(--allowed-tools="$allowed_tools")
     fi
