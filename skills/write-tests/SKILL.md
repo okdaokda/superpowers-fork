@@ -66,6 +66,18 @@ sure `setup_cmd` installs it — workers can't.
 
 Fakes for external services belong to wave 0 as well — see the next section.
 
+**The smoke task, if the plan has one** (the spec's Real-World Check), is
+wave 0 too, and you write it whole the same way, with superpowers:smoke:
+`smoke_init`, `smoke.yaml`, `.env.smoke.example`, a scenario file per spec
+scenario under `tests/smoke/`, and `smoke_lock` before `lock_tests`. The
+scenarios are not red tests: they never run in `verify_red`, `lock_tests`
+or a worker's run (their conftest keeps them out without `TDD_SMOKE=1`),
+only in `smoke_run` after `final_verify`. They still sit under `test_dirs`,
+so `lock_tests` locks them with the rest, and workers can't read them —
+a worker that saw the scenario would fit its code to it instead of to the
+spec. You can't run them now either; the app isn't written. Write them from
+the spec's scenarios, exactly as a user would go through them.
+
 ## Waves 1+: Tests and Stubs Only
 
 For each task, write its tests into exactly the files its `tests` lists:

@@ -23,6 +23,7 @@ Subagent (general-purpose):
     | Clarity | Requirements ambiguous enough to cause someone to build the wrong thing |
     | Scope | Focused enough for a single plan — not covering multiple independent subsystems |
     | YAGNI | Unrequested features, over-engineering |
+    | Real-World Check | A section with the app's real interfaces, end-to-end scenarios as user steps with observable results, and what the human provides (test bot, second-account session, staging DB, sandbox keys) — or "not applicable" with a reason. Missing entirely is an issue |
 
     ## Calibration
 

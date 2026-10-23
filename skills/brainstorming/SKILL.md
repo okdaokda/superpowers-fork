@@ -89,7 +89,7 @@ digraph brainstorming {
 - Once you believe you understand what you're building, present the design
 - Scale each section to its complexity: a few sentences if straightforward, up to 200-300 words if nuanced
 - Ask after each section whether it looks right so far
-- Cover: architecture, components, data flow, error handling, testing
+- Cover: architecture, components, data flow, error handling, testing — and, when the app faces the outside world, the real-world check (below)
 - Be ready to go back and clarify if something doesn't make sense
 
 **Design for isolation and clarity:**
@@ -98,6 +98,36 @@ digraph brainstorming {
 - For each unit, you should be able to answer: what does it do, how do you use it, and what does it depend on?
 - Can someone understand what a unit does without reading its internals? Can you change the internals without breaking consumers? If not, the boundaries need work.
 - Smaller, well-bounded units are also easier for you to work with - you reason better about code you can hold in context at once, and your edits are more reliable when files are focused. When a file grows large, that's often a signal that it's doing too much.
+
+**The real-world check:**
+
+Tests run on fakes; the seam with the real world — a real bot API, a real
+user account, a real database with migrations, the app started whole — is
+checked by the smoke stage (superpowers:smoke) at the end of any execution
+mode. What it checks is decided here, because only your human partner knows
+which accounts, bots and environments exist, and setting them up can take
+them days. So when the app has an interface someone uses from outside (a
+bot, an HTTP API, a CLI, a UI) or depends on an outside service, ask about
+it during the questions — one question at a time, like the rest — and
+present it as its own design section:
+
+- **Real interfaces:** how users reach the app, and which outside services
+  and stores it uses for real.
+- **End-to-end scenarios:** 1–5 per feature, each as steps a user takes and
+  what they observe — "a second account sends /start to the test bot and
+  gets the welcome with two buttons", not "the handler works".
+- **What your human partner provides:** for each scenario, what has to
+  exist — a test bot (a BotFather token, never the production one), a
+  Telethon/Pyrogram session of a second account, a staging database or
+  Postgres in Docker, sandbox keys for payments — marked as already there or
+  to be set up. A Telegram bot that runs on webhooks says how it will run
+  for the check: in polling mode, or behind a tunnel the start command opens.
+
+The spec gets a section **Real-World Check** (in the spec's language — e.g.
+«Проверка в боевых условиях») with these three parts. An app with no outside
+interface — a library, a one-off script — gets the section with "not
+applicable" and the reason, so the plan knows to skip the smoke stage rather
+than guess.
 
 **Working in existing codebases:**
 
@@ -121,6 +151,7 @@ After writing the spec document, look at it with fresh eyes:
 2. **Internal consistency:** Do any sections contradict each other? Does the architecture match the feature descriptions?
 3. **Scope check:** Is this focused enough for a single implementation plan, or does it need decomposition?
 4. **Ambiguity check:** Could any requirement be interpreted two different ways? If so, pick one and make it explicit.
+5. **Real-World Check:** Is the section there — interfaces, scenarios as user steps with observable results, and what your human partner provides — or marked "not applicable" with a reason?
 
 Fix any issues inline. No need to re-review — just fix and move on.
 

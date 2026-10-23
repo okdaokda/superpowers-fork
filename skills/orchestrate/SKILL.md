@@ -180,6 +180,14 @@ When `orchestrate` exits 0:
    a repaired test that would let a broken implementation through is a
    LIKELY finding.
 
+If the project has a `smoke.yaml` (the plan's smoke task), run the smoke
+stage between `final_verify` and `hack_scan`, with superpowers:smoke —
+`smoke_run` from this checkout. Its failures come back as fix tasks
+through `lock_fix_tasks --smoke` (see Changes After the Final Step), with
+their own budget, `max_smoke_rounds` in `smoke.yaml`. The scenarios are
+under the test lock and closed to workers (they would fit the code to the
+scenario instead of to the spec); a run on changed scenarios is not counted.
+
 Then report to your human partner: tasks merged, iterations, escalations and
 cost per task (`report.json`), the reviewer's findings with LIKELY ones
 first, and any gaps it found — behavior the spec asks for that no test
@@ -220,6 +228,14 @@ and **NOTE** findings never become fix tasks on their own: they go to your
 human partner at the end of every round, whatever happened to the LIKELY
 ones.
 
+**A failed smoke scenario** goes the same way, as a smoke fix round: for
+each failure, a test on fakes that reproduces it and fails against the
+current code; a fix task with `"fix": true` and `"smoke": "<scenario id>"`;
+then `lock_fix_tasks --smoke <plan.json>`, `orchestrate`, `final_verify`,
+`smoke_run`. These rounds count toward `max_smoke_rounds`, not
+`max_fix_rounds`. A failure you can't reproduce on fakes, or a scenario that
+is wrong itself, goes to your human partner instead.
+
 A wrong *existing* test is not a fix task — it is what the test-fix step is
 for while tasks run; after the end it goes through your human partner
 (`unlock_tests`, edit, `verify_red`, `draft_check` if on, `lock_tests`; its task
@@ -234,7 +250,10 @@ call, after seeing what it changes; don't steer them there to save a cycle.
 ## Closing the Pipeline
 
 When the review's findings are dealt with and `final_verify` passes, run
-`close_pipeline`. It runs `final_verify` once more and, only if it passes,
+`close_pipeline`. In a project with a `smoke.yaml` it also wants the last
+smoke run green, counted and made on main as it is now; only your human
+partner can close without it (`close_pipeline --skip-smoke`, in their
+terminal). It runs `final_verify` once more and, only if it passes,
 archives the lock as `tests-archive/<plan>` and removes `tests-locked`. The
 pipeline is then closed: the after-the-lock check no longer applies, and the
 next feature in this repository goes through the whole thing again with its

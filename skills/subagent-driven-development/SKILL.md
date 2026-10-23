@@ -499,9 +499,22 @@ rulings, or stop on load-bearing ones. There is no second fix wave —
 residual load-bearing findings surface to your human partner when
 finishing-a-development-branch presents the options.
 
+## Smoke Run
+
+If the plan has a smoke task (the spec's Real-World Check), run the smoke
+stage after the final review and its fixes, with superpowers:smoke. A failed
+scenario becomes a task for a fresh implementer subagent: the redacted log
+excerpt from `.smoke/logs/`, the scenario and what it expected, and the
+instruction to reproduce the failure with an ordinary test on fakes before
+fixing it. Review that task as any other, then `smoke_run` again — at most
+`max_smoke_rounds` rounds; then the open failures go to your human partner.
+Neither you nor a subagent edits a failed scenario: `smoke_run` won't count
+it green until your human partner accepts the change with `smoke_approve`.
+
 ## Finish
 
-When the final whole-branch review is clean and its fixes are merged,
+When the final whole-branch review is clean, its fixes are merged and the
+smoke run (if the plan has one) is green,
 delete this plan's workspace (`rm -rf <workspace>`) — the git history is
 the record now. Sibling directories belong to other plans; leave them
 alone.

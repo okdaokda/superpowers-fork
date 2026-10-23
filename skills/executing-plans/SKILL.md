@@ -38,7 +38,13 @@ substitute your own approach, and don't force the broken step through.
 
 ### Step 3: Complete Development
 
-After all tasks are complete and verified, use
+If the plan has a smoke task (the spec's Real-World Check), run the smoke
+stage first, with superpowers:smoke. For each failed scenario: reproduce it
+with an ordinary test on fakes, fix it, run the suite, then `smoke_run`
+again — at most `max_smoke_rounds` rounds, then bring the open failures to
+your human partner. A failed scenario is never fixed by editing it.
+
+After all tasks are complete and verified, and the smoke run is green, use
 superpowers:finishing-a-development-branch to verify tests, present the
 integration options, and carry out the choice.
 

@@ -235,9 +235,10 @@ orchestrate   ─► per wave: worktree task/<id> → claude -p (sonnet) until t
                  lock pin · check_lock · scope · merge --no-ff · regression
                  · stuck on a blamed test → independent draft → test fixer
                  (opus) → script checks → relock → task again
-finish        ─► final_verify · hack_scan · hack review on the strongest model
-                 · LIKELY findings as "fix" tasks via lock_fix_tasks (≤ 2
-                 rounds) · close_pipeline → tests-archive/<plan>
+finish        ─► final_verify · [smoke_run, if smoke.yaml: failures as "fix"
+                 tasks via lock_fix_tasks --smoke] · hack_scan · hack review
+                 on the strongest model · LIKELY findings as "fix" tasks via
+                 lock_fix_tasks (≤ 2 rounds) · close_pipeline → tests-archive/<plan>
 ```
 
 ### Connecting a new project
@@ -291,6 +292,34 @@ in the project's environment, and the `claude` CLI logged in.
 7. `close_pipeline`: final_verify once more, then the lock is archived as
    `tests-archive/<plan>` and `tests-locked` removed. The next feature locks
    afresh.
+
+### Smoke stage (all execution modes)
+
+Tests run on fakes; the **smoke** skill checks the seam with the real world.
+brainstorming asks for a *Real-World Check* section in the spec — the app's
+real interfaces, end-to-end user scenarios, and what the person provides
+(a test bot, a Telethon/Pyrogram session of a second account, a staging
+database, sandbox keys). writing-plans makes the smoke scenarios Task 1, before
+any code, and ends the plan with a smoke run — in subagent-driven,
+executing-plans and the pipeline alike.
+
+```
+smoke_init       smoke.yaml, .env.smoke.example, tests/smoke/conftest.py (scenarios
+                 run only with TDD_SMOKE=1), .gitignore, deny rules for the secrets
+smoke_lock       hashes the scenarios, smoke.yaml and the example into .smoke.lock
+smoke_preflight  every variable set; addresses within allowed_hosts; no value equal
+                 to production .env; bot getMe, database port, custom checks
+smoke_run        preflight → setup → app in the background → ready_check →
+                 scenarios (failed ones rerun smoke_retries times, flaky marked)
+                 → app stopped, teardown. 0 green · 1 failed · 2 refused · 4 changed
+smoke_approve    a person at a terminal accepts changed scenarios
+```
+
+Failures go back as fixes, each reproduced first by an ordinary test on fakes:
+a task for an implementer subagent (SDD), the agent itself (executing-plans), or
+a fix task via `lock_fix_tasks --smoke` (pipeline) — at most `max_smoke_rounds`
+rounds, then to the person. Secrets live only in the gitignored `.env.smoke`;
+everything the stage writes or prints is redacted (`«SMOKE:NAME»`).
 
 All commands are in `skills/orchestrate/scripts/bin/` and run from the
 project root:
@@ -354,6 +383,7 @@ Tests for the pipeline itself: `tests/claude-code/test-tdd-pipeline-scripts.sh`
 **TDD pipeline (this fork)**
 - **write-tests** - Wave 0 in full, tests and stubs for the rest, proven red, locked
 - **orchestrate** - Workers in worktrees until tests pass, merged behind lock, scope and regression checks
+- **smoke** - The real app against staging: user scenarios end to end, locked, secrets redacted (any execution mode)
 
 **Meta**
 - **writing-skills** - Create new skills following best practices (includes testing methodology)

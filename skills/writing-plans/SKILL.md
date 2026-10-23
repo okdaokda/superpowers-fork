@@ -157,6 +157,31 @@ git commit -m "feat: add specific feature"
 ```
 ````
 
+## The Smoke Task Comes First
+
+If the spec has a Real-World Check section that isn't "not applicable", the
+plan's first task — before any implementation, in every mode — is **Smoke
+scenarios**, done with superpowers:smoke: `smoke_init`, `smoke.yaml`
+(app_cmd, setup_cmd, ready_check, checks, allowed_hosts), the variable names
+in `.env.smoke.example`, one scenario file per spec scenario under
+`tests/smoke/`, anything the environment needs (a `docker-compose.smoke.yml`,
+a login script for a user-client session), and `smoke_lock` as its last step.
+
+It comes first because the scenarios have to be fixed before the code they
+judge exists — written afterwards, they get written to what the code does,
+and they stop checking what the user was promised. It also starts the slow
+part early: the test bot, the second account and the staging database your
+human partner has to provide.
+
+The plan's last step is **Smoke run** — `smoke_run`, and what the smoke skill
+says to do with failures in this plan's mode.
+
+In `plan.json` the smoke task is in wave 0 (it writes shared ground), its
+`tests` is empty — scenarios run only in `smoke_run`, never in the
+pipeline's test runs — and its `files` lists `tests/smoke/`, `smoke.yaml`,
+`.env.smoke.example`, `.smoke.lock`, `.gitignore`, `.claude/settings.json`
+and the environment files it adds.
+
 ## Machine-Readable Plan
 
 Next to the markdown plan, save its machine-readable twin with the same
@@ -193,7 +218,8 @@ never disagree.
   what the task really touches, including the module its tests import.
 - **`fix`** (optional, `true`) marks a task added after the pipeline's final
   step to change already-merged code; superpowers:orchestrate describes
-  that path. Plans written up front never need it.
+  that path. Plans written up front never need it. A fix task for a failed
+  smoke scenario also carries **`smoke`**, the scenario's id.
 - **`wave`** orders the work. Wave 0 is the shared ground the rest stand on:
   interfaces, types, schemas, package `__init__.py` files, `pyproject.toml`
   and other dependency manifests, and the fake clients and fixtures that
@@ -299,6 +325,9 @@ function is a decision the tests or the worker should make — turn it back
 into Behavior lines and test-case rows. Then check every Behavior and
 Edge-case line has a test-case row that pins it; a rule with no row is one a
 worker is free to skip.
+
+**6. Real-World Check:** if the spec has one, the smoke task is Task 1, every
+spec scenario has its scenario file in it, and the plan ends with Smoke run.
 
 If you find issues, fix them inline. No need to re-review — just fix and move on. If you find a spec requirement with no task, add the task.
 
